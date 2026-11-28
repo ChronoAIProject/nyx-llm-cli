@@ -70,10 +70,18 @@ class ConfigTest(unittest.TestCase):
     def test_summary_does_not_expose_token(self):
         path = self.home / ".gemini" / "antigravity-cli" / "settings.json"
         path.parent.mkdir(parents=True)
-        path.write_text('{"modelProvider":"gemini","customModelsConfig":{"customModels":[]}}\n', encoding="utf-8")
+        path.write_text('{"modelProvider":"gemini","customModelsConfig":{"customModels":{}}}\n', encoding="utf-8")
         config.apply("agy", "https://id.example/api/v1beta", "gemini-2.5")
         self.assertEqual(config.summary("agy")["base_url"], "https://id.example/api/v1beta")
         self.assertNotIn("token", json.dumps(config.summary("agy")).lower())
+
+    def test_agy_uses_schema_compliant_custom_model_map(self):
+        config.apply("agy", "https://id.example/api/v1beta", "gemini-2.5")
+        data = json.loads(config.config_path("agy").read_text(encoding="utf-8"))
+        self.assertEqual(data["customModelsConfig"]["customModels"]["gemini-2.5"], {
+            "modelName": "gemini-api://https://id.example/api/v1beta/models/gemini-2.5",
+            "label": "NyxID · gemini-2.5",
+        })
 
     def test_managed_snapshots_deduplicate_after_switching_back(self):
         with patch.object(config, "_now", side_effect=lambda: stamp[0]):

@@ -19,5 +19,6 @@ docker run --rm --network bridge --cap-drop ALL --security-opt no-new-privileges
       timeout 180 ./nyx-llm install "$tool"
       timeout 180 ./nyx-llm update "$tool"
       timeout 30 "$tool" --version
+      timeout 180 python tests/vendor_requests.py "$tool"
     done
   '
