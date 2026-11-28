@@ -1,0 +1,42 @@
+_commit: v0.1.55
+_src_path: gh:chrono-harness/chrono-harness-copier
+dev_branch: ''
+features:
+- cache
+- ci
+- diagnostics
+- distribution
+- harness
+- host-bootstrap
+- host-release
+- inputs
+- instructions
+- judge-ci
+- judge-cost
+- judge-filemap
+- judge-mixed
+- judge-projects
+- registration
+- judge-routes
+- judge-workflow
+- pr
+- test-git
+- worktree
+- verus
+generate_check: false
+github_templates: true
+local_check_retention: false
+native_check_keep_seconds: 0
+manage_roadmap: true
+project_guide: ''
+publisher_workflow: Release
+release_plan: {}
+repository: ''
+required_check: check
+tool_install_channels: preview
+tool_versions: {}
+host_release_artifact: {"version": "0.1.12", "linux_sha256": "06f52284ad8b12a71d2402f9b844863af1a10f123b6373f6373b064487da7ab4", "macos_sha256": "148ca8ee0ba4bfb688799aae65b73a9bdd36ac3c0e03d47cade37fc1da48089e"}
+install_resolver_artifact: {"version": "0.1.4", "linux_sha256": "e955b761c6d1819c3710faef74746ecac84d9ee5e9a051c09a67aafe82cde595", "macos_sha256": "01b08b48bf432e21c8f53be131f9320b008a125344bc8b56a4b30a3fd9c3ae0b"}
+dependabot_auto_merge: true
+dependabot_updates:
+- {"package-ecosystem": "github-actions", "directory": "/", "schedule": {"interval": "daily"}, "groups": {"github-actions": {"patterns": ["*"]}}}

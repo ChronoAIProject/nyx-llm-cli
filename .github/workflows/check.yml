@@ -1,0 +1,27 @@
+name: Harness setup
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  setup:
+    name: ${{ github.event_name == 'pull_request' && 'check' || 'Push setup' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        with:
+          version: 2026.11.12
+          cache: false
+          install: false
+      - run: mise run harness-setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Verify the host selected by this checkout
+        env:
+          HOST_BRANCH: ${{ github.event.repository.default_branch }}
+        run: sh .chrono-harness/check-template-host.sh "$GITHUB_REPOSITORY" "$HOST_BRANCH"
+      - name: Prove and compare the first-setup policy
+        if: github.repository == 'chrono-harness/chrono-harness-template'
+        run: sh .chrono-harness/verification/check.sh
