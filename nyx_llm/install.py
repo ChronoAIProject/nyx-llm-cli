@@ -155,7 +155,14 @@ class Installer:
         return True
 
     def update(self, tool: str) -> None:
-        """Ask the installed vendor CLI to update itself to the latest release."""
+        """Ask the vendor CLI to update itself without an interactive TTY.
+
+        Codex's standalone ``codex update`` delegates to its official
+        installer with ``CODEX_NON_INTERACTIVE=1``. Claude Code documents
+        ``claude update`` and Antigravity documents ``agy update``. All three
+        are therefore invoked through the installed executable with stdin
+        detached. Package-manager ownership is left intact.
+        """
 
         executable = self.executable(tool)
         if executable is None:
@@ -163,19 +170,23 @@ class Installer:
         environment = dict(self.environ)
         if tool == "codex":
             environment["CODEX_NON_INTERACTIVE"] = "1"
-        self.runner([executable, "update"], check=True, text=True, cwd="/", env=environment)
-
-
-_DEFAULT = Installer()
+        self.runner(
+            [executable, "update"],
+            check=True,
+            text=True,
+            cwd="/",
+            env=environment,
+            stdin=subprocess.DEVNULL,
+        )
 
 
 def installed(tool: str) -> bool:
-    return _DEFAULT.installed(tool)
+    return Installer().installed(tool)
 
 
 def install(tool: str) -> bool:
-    return _DEFAULT.install(tool)
+    return Installer().install(tool)
 
 
 def update(tool: str) -> None:
-    _DEFAULT.update(tool)
+    Installer().update(tool)

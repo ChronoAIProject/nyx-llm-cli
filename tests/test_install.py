@@ -80,6 +80,7 @@ class InstallerTests(unittest.TestCase):
         command, kwargs = self.runner.calls[-1]
         self.assertEqual(command[-1], "update")
         self.assertEqual(kwargs["cwd"], "/")
+        self.assertIsNotNone(kwargs["stdin"])
 
     def test_update_requires_installation(self) -> None:
         with self.assertRaises(InstallError):

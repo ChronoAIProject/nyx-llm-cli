@@ -115,15 +115,12 @@ class NyxID:
     def _matches(tool: str, key: Mapping[str, Any]) -> tuple[bool, str]:
         inference = key.get("inference") or {}
         protocol = str(inference.get("wire_protocol") or "")
-        slug = str(key.get("catalog_service_slug") or key.get("slug") or "").lower()
         if tool == "codex":
             return protocol == "openai_responses", protocol
         if tool == "claude":
             return protocol == "anthropic_messages", protocol
-        # Antigravity's custom Gemini API path is identified by its seeded
-        # catalog slug.  This avoids treating unrelated OpenAI-compatible
-        # connections as Gemini services.
-        return slug == "llm-google-ai" or "gemini" in slug, protocol
+        # The seeded Google catalog overlay declares generateContent and /models.
+        return key.get("catalog_service_slug") == "llm-google-ai", protocol
 
     @staticmethod
     def _usable(key: Mapping[str, Any]) -> bool:
@@ -133,12 +130,20 @@ class NyxID:
             return False
         if key.get("credential_missing") is True:
             return False
-        connection_status = str(key.get("connection_status") or "").lower()
-        if connection_status in {"expired", "revoked", "failed", "refresh_failed"}:
+        source = key.get("credential_source") or {}
+        if source.get("type") == "org" and source.get("allowed") is False:
             return False
-        if key.get("connected") is False and key.get("platform_key_available") is not True:
+        if key.get("status") not in (None, "active"):
             return False
-        return True
+        if key.get("connection_status") not in (None, "active"):
+            return False
+        binding = key.get("credential_binding")
+        platform_bound = binding == "platform" or (
+            binding is None and key.get("auto_connected") and not key.get("api_key_id")
+        )
+        if platform_bound:
+            return key.get("platform_key_available") is True
+        return key.get("connected") is True
 
     def services(self, tool: str) -> list[Service]:
         if tool not in SUPPORTED_TOOLS:
@@ -161,15 +166,27 @@ class NyxID:
             result.append(
                 Service(
                     id=identifier,
-                    name=str(row.get("name") or row.get("label") or row.get("slug") or identifier),
+                    name=self._display_name(row, identifier),
                     base_url=_proxy_base(proxy, self.base_url),
-                    model_list=bool((row.get("inference") or {}).get("model_list")),
+                    # The seeded Google catalog predates the optional
+                    # inference block but still exposes the proxy model list.
+                    model_list=bool((row.get("inference") or {}).get("model_list")) or (
+                        tool == "agy" and str(row.get("catalog_service_slug") or "").lower() == "llm-google-ai"
+                    ),
                     tool=tool,
                     protocol=protocol,
                     catalog_slug=str(row.get("catalog_service_slug") or row.get("slug") or ""),
                 )
             )
         return result
+
+    @staticmethod
+    def _display_name(key: Mapping[str, Any], identifier: str) -> str:
+        label = str(key.get("label") or "").strip()
+        catalog_name = str(key.get("catalog_service_name") or key.get("name") or key.get("slug") or identifier).strip()
+        if label and label != catalog_name:
+            return f"{label} · {catalog_name}"
+        return label or catalog_name
 
     def models(self, service: Service) -> list[str]:
         if service.tool not in SUPPORTED_TOOLS:
@@ -197,12 +214,9 @@ class NyxID:
         return output
 
 
-_DEFAULT = NyxID()
-
-
 def services(tool: str) -> list[Service]:
-    return _DEFAULT.services(tool)
+    return NyxID().services(tool)
 
 
 def models(service: Service) -> list[str]:
-    return _DEFAULT.models(service)
+    return NyxID().models(service)
