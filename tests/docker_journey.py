@@ -99,13 +99,8 @@ def journey(home, port):
     assert run("history", "claude") == history
     configure("anthropic-b")
     assert b"anthropic-b" in config.read_bytes()
-    # Read the original snapshot ID from the product's persisted history.
-    sys.path.insert(0, str(ROOT))
-    from nyx_llm import config as storage
-    from unittest.mock import patch
-    with patch.dict(os.environ, env, clear=True):
-        snapshot = next(row for row in storage.history("claude")
-                        if Path(row["path"]).read_bytes() == original)
+    snapshots = json.loads(run("history", "claude", "--json"))
+    snapshot = next(row for row in snapshots if Path(row["path"]).read_bytes() == original)
     run("restore", "claude", snapshot["snapshot_id"])
     assert config.read_bytes() == original
     print("Passed: install twice and update ×3, discover, select A, reapply A, switch to B, restore original bytes.")

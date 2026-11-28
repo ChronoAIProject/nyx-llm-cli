@@ -78,7 +78,7 @@ class ConfigTest(unittest.TestCase):
     def test_agy_persists_native_model_id(self):
         config.apply("agy", "https://id.example/api/v1beta", "gemini-2.5")
         data = json.loads(config.config_path("agy").read_text(encoding="utf-8"))
-        self.assertEqual(data["model"], "gemini-2.5")
+        self.assertEqual(data["customModelsConfig"]["customModels"]["nyx-llm-selected"]["modelName"], "gemini-api://models/gemini-2.5")
 
     def test_managed_snapshots_deduplicate_after_switching_back(self):
         with patch.object(config, "_now", side_effect=lambda: stamp[0]):

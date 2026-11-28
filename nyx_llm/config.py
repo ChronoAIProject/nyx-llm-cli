@@ -173,15 +173,13 @@ def _json_candidate(tool: str, existing: bytes, base_url: str, model: str | None
             environment.pop(name, None)
         data["env"] = environment
     else:
-        # Antigravity reads custom models when modelProvider is gemini. The
-        # token is deliberately injected at launch and never written here.
         data["modelProvider"] = "gemini"
         if model:
-            # Antigravity accepts a base model id directly with GEMINI_API_KEY.
-            # Persisting a custom gemini-api:// URI makes the CLI resolve the
-            # loopback bridge as part of the model path, so keep the selected
-            # id in the native field and leave existing custom models intact.
-            data["model"] = model
+            registry = data.setdefault("customModelsConfig", {}).setdefault("customModels", {})
+            # Use our own entry so another model with the same display name survives.
+            entry = "nyx-llm-selected"
+            registry[entry] = {"modelName": f"gemini-api://models/{model}", "label": f"NyxID · {model}"}
+            data["model"] = registry[entry]["label"]
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
@@ -384,7 +382,7 @@ def launch(tool: str, args: Sequence[str] = ()) -> int:
         else:
             environment.update(GOOGLE_GEMINI_BASE_URL=endpoint, GEMINI_API_KEY=key)
             model = selected.get("model")
-            options = ["--model", model] if model else []
+            options = ["--model", "nyx-llm-selected"] if model else []
         return subprocess.call([executable, *options, *args], env=environment)
 
 
