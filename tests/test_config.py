@@ -75,13 +75,10 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.summary("agy")["base_url"], "https://id.example/api/v1beta")
         self.assertNotIn("token", json.dumps(config.summary("agy")).lower())
 
-    def test_agy_uses_schema_compliant_custom_model_map(self):
+    def test_agy_persists_native_model_id(self):
         config.apply("agy", "https://id.example/api/v1beta", "gemini-2.5")
         data = json.loads(config.config_path("agy").read_text(encoding="utf-8"))
-        self.assertEqual(data["customModelsConfig"]["customModels"]["gemini-2.5"], {
-            "modelName": "gemini-api://https://id.example/api/v1beta/models/gemini-2.5",
-            "label": "NyxID · gemini-2.5",
-        })
+        self.assertEqual(data["model"], "gemini-2.5")
 
     def test_managed_snapshots_deduplicate_after_switching_back(self):
         with patch.object(config, "_now", side_effect=lambda: stamp[0]):

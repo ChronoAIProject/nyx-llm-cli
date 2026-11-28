@@ -177,19 +177,11 @@ def _json_candidate(tool: str, existing: bytes, base_url: str, model: str | None
         # token is deliberately injected at launch and never written here.
         data["modelProvider"] = "gemini"
         if model:
-            model_name = f"gemini-api://{base_url.rstrip('/')}/models/{model}"
-            custom_config = data.get("customModelsConfig")
-            custom_config = custom_config if isinstance(custom_config, dict) else {}
-            custom = custom_config.get("customModels")
-            custom = custom if isinstance(custom, dict) else {}
-            custom = {
-                key: entry for key, entry in custom.items()
-                if not (isinstance(entry, dict) and entry.get("modelName", "").startswith("gemini-api://") and entry.get("label", "").startswith("NyxID · "))
-            }
-            custom[model] = {"modelName": model_name, "label": f"NyxID · {model}"}
-            data["model"] = f"NyxID · {model}"
-            custom_config["customModels"] = custom
-            data["customModelsConfig"] = custom_config
+            # Antigravity accepts a base model id directly with GEMINI_API_KEY.
+            # Persisting a custom gemini-api:// URI makes the CLI resolve the
+            # loopback bridge as part of the model path, so keep the selected
+            # id in the native field and leave existing custom models intact.
+            data["model"] = model
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
