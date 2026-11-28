@@ -392,7 +392,7 @@ def launch(tool: str, args: Sequence[str] = ()) -> int:
         else:
             environment.update(GOOGLE_GEMINI_BASE_URL=endpoint, GEMINI_API_KEY=key)
             model = selected.get("model")
-            options = ["--model", f"gemini-api://{endpoint}/models/{model}"] if model else []
+            options = ["--model", model] if model else []
         return subprocess.call([executable, *options, *args], env=environment)
 
 

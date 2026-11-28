@@ -87,6 +87,11 @@ class DiscoveryTests(unittest.TestCase):
         client = NyxID(base_url="https://nyx.example", token="secret", opener_factory=lambda: opener)
         self.assertEqual(client.services("codex"), [])
 
+    def test_platform_connection_requires_live_platform_key_but_not_connected_flag(self):
+        opener = Opener([{"keys": [{"id": "platform", "label": "Hosted", "catalog_service_name": "OpenAI", "catalog_service_slug": "llm-openai", "proxy_url": "https://nyx.example/api/v1/proxy/platform/{path}", "credential_binding": "platform", "platform_key_available": True, "connected": False, "is_active": True, "inference": {"wire_protocol": "openai_responses", "model_list": True}}]}])
+        client = NyxID(base_url="https://nyx.example", token="secret", opener_factory=lambda: opener)
+        self.assertEqual(len(client.services("codex")), 1)
+
     def test_no_token_is_rejected(self):
         client = NyxID(base_url="https://nyx.example", token="", opener_factory=lambda: Opener([]))
         with self.assertRaises(DiscoveryError):
