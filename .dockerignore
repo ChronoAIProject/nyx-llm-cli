@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!nyx-llm
+!nyx_llm/
+!nyx_llm/*.py
+!tests/
+!tests/**
+**/__pycache__
+**/*.pyc
