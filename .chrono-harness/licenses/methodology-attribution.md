@@ -4,7 +4,7 @@
 
 来源为 [trureturing 在固定提交中的 CLAUDE.md](https://github.com/the-omega-institute/trureturing/blob/55f7968bb03b1422298d80fc65ac5291db9ad682/CLAUDE.md)。该提交的根目录没有 NOTICE 文件。历史逐条迁移记录归 Git／PR，不参与当前指令生成。
 
-本说明适用于 `assets/instructions/catalog.json`、采用该目录的宿主所选择的派生规则，以及生成的根指南、完整方法指南和重复故障诊断技能。生成文件的说明包含修改和版权声明。当前内容所有者和采用边界见[来源与采用说明](https://github.com/ChronoAIProject/chrono-harness/blob/5f6892dfa2f73675a84e4ebdc3b06eb83b824d6e/docs/methodology-extraction.md)。
+本说明适用于 `assets/instructions/catalog.json`、采用该目录的宿主所选择的派生规则，以及生成的根指南、完整方法指南和重复故障诊断技能。生成文件的说明包含修改和版权声明。规则由 chrono-harness-instructions 维护，各宿主在自己的配置中选择采用范围。
 
 修改移除了原项目身份、数学准入和治理制度、专用工具及配额，将共同要求拆成可复用的中英文规则，再适配到当前用户要求的自主工作、明确登记模式。英文文本由作者提供，生成器不做翻译。
 
