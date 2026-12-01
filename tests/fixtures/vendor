@@ -1,8 +1,0 @@
-#!/bin/sh
-set -eu
-tool=${0##*/}
-case "${1:-}" in
-    --version) echo "$tool fixture" ;;
-    update) echo "update-$tool" >> "$HOME/calls" ;;
-    *) exit 2 ;;
-esac

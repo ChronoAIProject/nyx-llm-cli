@@ -1,0 +1,224 @@
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    env,
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Tool {
+    Nyxid,
+    Codex,
+    Claude,
+    Agy,
+}
+impl Tool {
+    pub const ALL: [Tool; 4] = [Self::Nyxid, Self::Codex, Self::Claude, Self::Agy];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nyxid => "nyxid",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nyxid => "NyxID",
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Agy => "Google Antigravity",
+        }
+    }
+    pub fn catalog(self) -> Result<&'static str> {
+        Ok(match self {
+            Self::Codex => "llm-openai",
+            Self::Claude => "llm-anthropic",
+            Self::Agy => "llm-google-ai",
+            Self::Nyxid => anyhow::bail!("请选择模型客户端"),
+        })
+    }
+}
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub fn mkdir(p: &Path) -> Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(p)?;
+    Ok(())
+}
+pub fn read<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
+    match fs::read(p) {
+        Ok(v) => Ok(Some(
+            serde_json::from_slice(&v).with_context(|| format!("无法读取 {}", p.display()))?,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+pub fn write<T: Serialize>(p: &Path, value: &T) -> Result<()> {
+    let dir = p.parent().context("缺少父目录")?;
+    mkdir(dir)?;
+    let mut tmp = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, value)?;
+    tmp.write_all(b"\n")?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(p)?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub id: String,
+    pub name: String,
+    pub base: String,
+    pub endpoint: String,
+    pub model: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Revision {
+    pub snapshot_id: String,
+    pub created_at: u64,
+    pub selection: Selection,
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct Settings {
+    pub current: Option<Revision>,
+    pub history: Vec<Revision>,
+    pub auto_update: bool,
+}
+#[derive(Clone)]
+pub struct Store(pub PathBuf);
+impl Store {
+    pub fn open() -> Result<Self> {
+        let root = match env::var_os("NYX_LLM_STATE_DIR") {
+            Some(p) => PathBuf::from(p),
+            None => {
+                PathBuf::from(env::var_os("HOME").context("HOME 缺失")?).join(".config/nyx-llm-cli")
+            }
+        };
+        ensure!(root.is_absolute(), "状态目录须为绝对路径");
+        let root = root.join("rust-v1");
+        mkdir(&root)?;
+        Ok(Self(root.canonicalize()?))
+    }
+    pub fn dir(&self, t: Tool) -> PathBuf {
+        self.0.join(t.name())
+    }
+    fn lock_file(&self, t: Tool) -> Result<File> {
+        let dir = self.dir(t);
+        mkdir(&dir)?;
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join("operation.lock"))?;
+        Ok(f)
+    }
+    pub fn lock(&self, t: Tool) -> Result<File> {
+        let f = self.lock_file(t)?;
+        f.lock()?;
+        Ok(f)
+    }
+    pub fn shared_lock(&self, t: Tool) -> Result<File> {
+        let f = self.lock_file(t)?;
+        f.lock_shared()?;
+        Ok(f)
+    }
+    fn settings_path(&self, t: Tool) -> PathBuf {
+        self.dir(t).join("settings.json")
+    }
+    pub fn settings(&self, t: Tool) -> Result<Settings> {
+        Ok(read(&self.settings_path(t))?.unwrap_or_default())
+    }
+    pub fn save(&self, t: Tool, s: &Settings) -> Result<()> {
+        write(&self.settings_path(t), s)
+    }
+    pub fn select(&self, t: Tool, value: Selection) -> Result<()> {
+        let _lock = self.lock(t)?;
+        let mut state = self.settings(t)?;
+        if state.current.as_ref().is_some_and(|r| r.selection == value) {
+            return Ok(());
+        }
+        let revision = state
+            .history
+            .iter()
+            .find(|r| r.selection == value)
+            .cloned()
+            .unwrap_or_else(|| Revision {
+                snapshot_id: format!("{:016x}", rand::random::<u64>()),
+                created_at: now(),
+                selection: value,
+            });
+        state
+            .history
+            .retain(|r| r.snapshot_id != revision.snapshot_id);
+        if let Some(old) = state.current.replace(revision) {
+            state.history.insert(0, old)
+        }
+        self.save(t, &state)
+    }
+    pub fn restore(&self, t: Tool, id: &str) -> Result<()> {
+        let _lock = self.lock(t)?;
+        let mut s = self.settings(t)?;
+        let index = s
+            .history
+            .iter()
+            .position(|r| r.snapshot_id == id)
+            .context("未找到此配置快照")?;
+        let selected = s.history.remove(index);
+        if let Some(old) = s.current.replace(selected) {
+            s.history.insert(0, old)
+        }
+        self.save(t, &s)
+    }
+    pub fn auto(&self, t: Tool, on: bool) -> Result<()> {
+        let _lock = self.lock(t)?;
+        let mut s = self.settings(t)?;
+        s.auto_update = on;
+        self.save(t, &s)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn switching_is_reversible_and_idempotent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store(dir.path().to_path_buf());
+        let t = Tool::Codex;
+        let first = Selection {
+            id: "1".into(),
+            name: "work".into(),
+            base: "https://nyx.example".into(),
+            endpoint: "https://nyx.example/a".into(),
+            model: "a".into(),
+        };
+        store.select(t, first.clone())?;
+        let id = store.settings(t)?.current.unwrap().snapshot_id;
+        store.select(t, first.clone())?;
+        assert!(store.settings(t)?.history.is_empty());
+        store.select(
+            t,
+            Selection {
+                model: "b".into(),
+                ..first.clone()
+            },
+        )?;
+        store.restore(t, &id)?;
+        let s = store.settings(t)?;
+        assert_eq!(s.current.unwrap().selection, first);
+        assert_eq!(s.history.len(), 1);
+        Ok(())
+    }
+}

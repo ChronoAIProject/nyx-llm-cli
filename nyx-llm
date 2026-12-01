@@ -1,5 +1,23 @@
-#!/usr/bin/env python3
-from nyx_llm.cli import main
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+#!/bin/sh
+# Start the Rust binary with Docker-managed storage. The build context is sent
+# by the Docker client, so the VM does not need a host filesystem mount.
+set -eu
+project=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if ! docker info >/dev/null 2>&1; then
+    if command -v colima >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+        if ! docker --context colima-nyx-llm info >/dev/null 2>&1; then
+            colima start nyx-llm --activate=false --mount none
+        fi
+        export DOCKER_CONTEXT=colima-nyx-llm
+    else
+        echo "请打开 Docker 后再启动 Nyx LLM。" >&2
+        exit 1
+    fi
+fi
+image=$(docker build --target runtime --quiet "$project")
+terminal=
+if [ -t 0 ] && [ -t 1 ]; then terminal=-t; fi
+exec docker run --rm -i $terminal --init --cap-drop ALL --security-opt no-new-privileges \
+    --mount type=volume,src=nyx-llm-home,dst=/home/tester \
+    --mount type=volume,src=nyx-llm-work,dst=/workspace \
+    --env NYXID_BASE_URL --env NYXID_TOKEN "$image" "$@"
