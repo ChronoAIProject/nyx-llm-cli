@@ -1,58 +1,52 @@
-# nyx-llm-cli
+# Nyx LLM
 
-在一个中文终端菜单里安装 Codex、Claude Code 或 Google Antigravity CLI（agy），选择自己的 NyxID 连接和模型，随时恢复原配置。
+在中文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 用户和 TUI 用户运行同一份 Rust 程序。
 
-## 开始使用
+## 打开界面
 
-需要 Linux、macOS 或 WSL，Python 3.11+、Bash 和 curl。先在 NyxID 连接至少一个模型服务，并创建可访问该连接且具有 `proxy` 权限的 Agent Key。
+**Apple Silicon Mac** 可以下载构建工件 **Nyx-LLM-macOS-arm64.zip**，解压后双击 **Nyx LLM.command**。这个包只需系统终端。二进制在 Linux Docker 中构建并静态校验，使用 ad hoc 签名，尚未经过 Apple 公证或 macOS 实机交互验收。[GitHub 构建与下载](https://github.com/ChronoAIProject/nyx-llm-cli/actions/workflows/nyx-llm-cli.yml?query=branch%3Adev)
+
+**Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
+
+1. 选择 **NyxID → 设备登录**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选「继续登录」。
+2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择安装，再选择「配置连接和模型」。
+3. 已有兼容连接时，选择连接和模型。新账户可以选择添加供应商连接，用官方页面授权或填写自己的供应商凭据，再回到列表读取连接。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
+4. 从工具页选择「启动」。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
+
+自托管用户可以在 NyxID 工具页修改部署地址。Docker 内的回环地址指向容器本身。浏览器授权所用的页面地址须能从执行批准的设备访问。
+
+## 数据与工作目录
+
+启动器使用两个 Docker 卷。**nyx-llm-home** 保存应用管理的四款工具、登录状态和模型选择，**nyx-llm-work** 提供客户端的持久工作目录。可在这个工作目录克隆项目。启动器不挂载宿主 HOME、Docker socket 或现役 CLI 目录。
+
+直接运行原生 Rust 二进制时，客户端使用调用者的当前工作目录。应用将管理数据写入 `~/.config/nyx-llm-cli/rust-v1/`。设置 `NYX_LLM_STATE_DIR` 可更换父目录。工具安装在各自的私有版本目录，验证可运行后切换。应用调用的厂商客户端使用私有 HOME。
+
+旧版 Python 曾经写入厂商配置并在状态目录保存原件。新版本从独立目录开始，模型选择历史从第一次设置起记录。旧版原件和清单仍在原位置。如需恢复旧版曾经改写的文件，使用原安装版本的恢复入口。[旧版说明与快照命令](https://github.com/ChronoAIProject/nyx-llm-cli/tree/81d04aa16f43443b84caf093126f6d1f6e69145f)
+
+## 脚本入口
 
 ```sh
-git clone https://github.com/chrono-harness/nyx-llm-cli.git ~/nyx-llm-cli
-cd ~/nyx-llm-cli
-./nyx-llm
-```
-
-输入工具编号，选「选择后端和模型」。尚未安装时可直接运行官方安装器。菜单会提示隐藏输入 Agent Key。自托管用户先设置 `NYXID_BASE_URL` 为部署地址，例如 `https://nyxid.example.org`。脚本调用通过环境变量 `NYXID_TOKEN` 提供密钥。
-
-从可用连接中选定后端，再选择模型。服务未公布模型列表时，可以输入服务支持的模型 ID。返回菜单选「启动」，或使用 `./nyx-llm run claude`。输入 `q` 返回上一层或退出菜单。
-
-| 工具 | 可选连接 | 本地配置 |
-| --- | --- | --- |
-| Codex | OpenAI Responses | `~/.codex/config.toml` |
-| Claude Code | Anthropic Messages | `~/.claude/settings.json` |
-| agy | Google AI 的 Gemini 原生接口 | `~/.gemini/antigravity-cli/settings.json` |
-
-程序从 NyxID 的 `GET /api/v1/keys` 枚举连接，使用返回的实例地址访问后端。同一服务的个人和工作连接分别显示。运行 Claude Code 或 agy 时，请用本工具的「启动」入口加载对应的连接与鉴权。
-
-## 切换、备份与更新
-
-```sh
-./nyx-llm services codex
-./nyx-llm configure codex --service <连接ID> --model <模型ID>
 ./nyx-llm status
-./nyx-llm history codex
-./nyx-llm restore codex <快照ID>
-./nyx-llm run codex
+./nyx-llm login --no-wait
+./nyx-llm resume
+./nyx-llm services codex
+./nyx-llm models codex --service CONNECTION_ID
+./nyx-llm configure codex --service CONNECTION_ID --model MODEL_ID
+./nyx-llm run codex exec --help
+./nyx-llm history codex --json
+./nyx-llm restore codex SNAPSHOT_ID
 ```
 
-安装、更新和改写设置之前，现有的 CLI 设置文件会备份到 `~/.config/nyx-llm-cli/`。备份可能包含原文件中已有的凭据，文件权限为 0600。恢复按原始字节写回，同时保留切换前的配置。重复选择相同的连接和模型会保留原更新时间，内容相同的备份只存一次。`NYX_LLM_STATE_DIR` 可指定其他私有状态目录。
+脚本可以通过 `NYXID_TOKEN` 注入已有的 Agent Key，自托管部署同时设置 `NYXID_BASE_URL`。设备登录用户直接使用应用内的登录状态。成功时返回 0，参数错误返回 2，操作失败返回 1，运行客户端时传回客户端退出状态。非交互环境省略参数会输出帮助。
+
+## Docker 开发与验收
 
 ```sh
-./nyx-llm install agy
-./nyx-llm update agy
-./nyx-llm auto-update agy on
-./nyx-llm auto-update agy off
-```
-
-自动更新按工具开启。在菜单或 `run` 启动该工具时检查上次成功更新时间，超过 24 小时会先执行官方更新。关闭电脑或直接启动厂商命令时，这个调度器不会运行。官方安装脚本和更新命令需要联网。
-
-## Docker 验收
-
-```sh
+docker run --rm -it --mount "type=bind,src=$PWD,dst=/work" -w /work -e CARGO_TARGET_DIR=/tmp/nyx-target rust:1.94-bookworm bash
 sh scripts/docker-test.sh
 sh scripts/docker-live-test.sh
 ```
 
-第一条命令在禁网容器里，以模拟安装器和本地 NyxID 服务验证选择、备份、切换和恢复。第二条命令在联网容器中运行真实官方安装器及更新器，打印工具版本。两者都使用容器自己的用户目录。
+第一行用于打开只有项目挂载的开发环境。后两行从 Docker 宿主分别启动普通用户的禁网验收与联网验收。离线场景覆盖真实伪终端选模、CLI 状态、失败恢复、回环适配和生产目录哨兵。联网场景下载安装真实厂商程序，测试端点核对客户端发送的模型、路径和认证信息。
 
-[交付路线图](docs/roadmap.md) · [GitHub 里程碑](https://github.com/chrono-harness/nyx-llm-cli/milestone/1) · [Chrono Harness 开发环境](.chrono-harness/USAGE.md)
+[详细设计与交付顺序](docs/roadmap.md) · [GitHub 里程碑](https://github.com/ChronoAIProject/nyx-llm-cli/milestone/2)

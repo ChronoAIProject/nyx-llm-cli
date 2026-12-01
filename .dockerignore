@@ -1,9 +1,10 @@
 **
-!Dockerfile
-!nyx-llm
-!nyx_llm/
-!nyx_llm/*.py
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/*.rs
 !tests/
-!tests/**
-**/__pycache__
-**/*.pyc
+!tests/terminal.rs
+!tests/vendor_journey.rs
+!tests/live.sh
+!tests/identity_journey.rs

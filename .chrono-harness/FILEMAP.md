@@ -1,0 +1,30 @@
+# 产品开发与验收登记
+
+Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟踪。所有产品变更使用 Docker 内的开发工具。产品验收的正式入口为下表两个宿主脚本，CI 调用相同文件。
+
+| 文件 | 负责方和输入 | 实际使用方、操作与依赖 | 验证与成本 |
+| --- | --- | --- | --- |
+| Cargo.toml | 本仓，Rust 单包和依赖 | Cargo 构建 CLI、TUI，以及 Rust 验收程序 | 两个 Docker 入口，首次下载成本随平台变化 |
+| Cargo.lock | Cargo，依赖解析结果 | Docker 内以 --locked 固定依赖 | 两个 Docker 入口 |
+| src/main.rs | CLI，argv、TTY 属性 | 分派状态、工具、NyxID 和启动操作，传回退出码 | 离线 CLI 与 PTY |
+| src/ui.rs | 终端，按键、尺寸和操作结果 | Ratatui 渲染工具、登录、连接、模型和历史页面。复用同一操作层 | 离线终端和渲染检查 |
+| src/tools.rs | 工具管理，平台、私有安装目录和官方安装器 | 首次设置、更新、启动时检测，原子切换验证过的二进制 | 离线隔离检查，联网实际安装，耗时随供应商下载变化 |
+| src/nyx.rs | 身份与连接，部署地址、应用 profile、NyxID 输出 | 首次授权、恢复请求、连接创建和发现 | 边界单测和官方 NyxID 联网验收 |
+| src/state.rs | 私有数据，用户选择与更新策略 | 原子写入、锁、历史和恢复 | 离线状态及并发边界 |
+| src/launch.rs | 客户端启动，当前选择、argv、托管二进制 | Codex 的 Responses 配置，Claude 及 agy 会话期网络适配 | 离线转发检查，联网厂商请求 |
+| nyx-llm | Docker 启动器，仓库和 Docker 引擎 | 宿主启动 Rust 应用，命名卷保存 HOME 和工作目录 | 镜像启动 |
+| Nyx LLM.command | macOS 双击入口 | 委托同目录的启动器 | Docker 应用与原生终端交互分别核实 |
+| Dockerfile | 构建、运行和验收镜像 | Docker 宿主，根据目标复制锁定候选及对应验收程序 | 两个 Docker 入口 |
+| .dockerignore | 镜像输入白名单 | Docker 客户端只传构建源码和验收文件 | 镜像构建 |
+| scripts/docker-test.sh | 本仓离线验收入口，候选树和 Docker | 构建 offline 目标，在普通用户、禁网、只读根与临时 HOME 下执行 | 退出 0 为通过，非 0 保留原错 |
+| tests/terminal.rs | CLI / PTY 验收，临时 HOME、本地 NyxID | 读取实际产品状态，比对生产哨兵并操作 TUI | 由 offline 目标运行 |
+| scripts/docker-live-test.sh | 本仓联网验收入口，候选树和 Docker | 一次性普通用户，允许下载官方客户端并运行验收 | 退出 0 为通过，非 0 保留原错 |
+| tests/live.sh | 联网场景次序，空 HOME、生产哨兵 | 安装、重复安装、更新，运行身份与厂商请求验收，核对原文件 | 由 live 目标调用 |
+| tests/identity_journey.rs | 官方 NyxID 发行物、回环授权服务 | 验证拒绝、过期、原请求恢复、凭据归属与撤销 | 仅现场联网镜像调用 |
+| tests/vendor_journey.rs | 三个官方客户端、回环模型服务 | 核对所选协议、实例、模型及鉴权 | 仅现场联网镜像调用 |
+| .github/workflows/nyx-llm-cli.yml | GitHub push、PR 或手动运行 | 与本地同入口验证候选 | 各作业使用 workflow 的时间上限 |
+| README.md | 使用说明 | 首次配置和脚本用户 | 对照实际 TUI、CLI 和数据目录 |
+| docs/roadmap.md | 设计和里程碑 | 实施者、维护者按 issue 验收交付 | 最终结果进入对应 GitHub 事项 |
+| packaging/build-macos.sh | macOS 下载包，锁定的 Rust 及带 SHA-256 校验的 Zig | Ubuntu Docker 交叉构建 Apple Silicon 程序，并打包终端启动器 | Mach-O、最低系统版本、依赖、签名和包内权限静态检查。GitHub Actions 工件保留 30 天 |
+| packaging/Nyx LLM.command | 原生 Mac 包的 Finder 入口 | 建立产品私有工作目录，然后执行同包的 Rust 程序 | ZIP 内权限和解包行为 |
+| packaging/bundle.py | ZIP 打包与权限校验 | 构建脚本调用 Python 标准库打包两个可执行文件并回读 ZIP | 与下载包一起在 Docker 内验收 |
