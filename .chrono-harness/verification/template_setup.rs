@@ -3,18 +3,22 @@ use vstd::prelude::*;
 verus! {
 
 enum Bootstrap {
+    ActionFixed,
     TemporaryFixed,
     InstalledFixed,
     InstalledDynamic,
 }
 
-fn bootstrap(disabled: bool, selected: bool) -> (source: Bootstrap)
+fn bootstrap(action: bool, disabled: bool, selected: bool) -> (source: Bootstrap)
     ensures
-        (source is TemporaryFixed) == disabled,
-        (source is InstalledFixed) == (!disabled && !selected),
-        (source is InstalledDynamic) == (!disabled && selected),
+        (source is ActionFixed) == action,
+        (source is TemporaryFixed) == (!action && disabled),
+        (source is InstalledFixed) == (!action && !disabled && !selected),
+        (source is InstalledDynamic) == (!action && !disabled && selected),
 {
-    if disabled {
+    if action {
+        Bootstrap::ActionFixed
+    } else if disabled {
         Bootstrap::TemporaryFixed
     } else if selected {
         Bootstrap::InstalledDynamic
@@ -96,13 +100,15 @@ fn host_check_expectations() {
 }
 
 fn boundary_expectations() {
-    let disabled_with_selection = bootstrap(true, true);
+    let action = bootstrap(true, false, true);
+    assert(action is ActionFixed);
+    let disabled_with_selection = bootstrap(false, true, true);
     assert(disabled_with_selection is TemporaryFixed);
-    let disabled_without_selection = bootstrap(true, false);
+    let disabled_without_selection = bootstrap(false, true, false);
     assert(disabled_without_selection is TemporaryFixed);
-    let installed_pinned = bootstrap(false, false);
+    let installed_pinned = bootstrap(false, false, false);
     assert(installed_pinned is InstalledFixed);
-    let installed_selected = bootstrap(false, true);
+    let installed_selected = bootstrap(false, false, true);
     assert(installed_selected is InstalledDynamic);
     let linux = selection_index(true);
     let macos = selection_index(false);
@@ -133,10 +139,23 @@ scratch=$(mktemp -d /tmp/chrono-template.XXXXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
 disabled=$(mise settings get disable_tools)
-case "$disabled" in
+case "$#:$disabled" in
 "##);
+    match bootstrap(true, false, false) {
+        Bootstrap::ActionFixed => print!(r##"    3:*)
+        executable=$2
+        mise config get --file "$3" "$key" > "$scratch/pin"
+        ;;
+    1:*) ;;
+    *) echo 'expected a platform and optional Action executable and recipe' >&2; exit 2 ;;
+esac
+if [ "$#" -eq 1 ]; then
+case "$disabled" in
+"##),
+        _ => unreachable!(),
+    }
     for disabled in [true, false] {
-        match bootstrap(disabled, false) {
+        match bootstrap(false, disabled, false) {
             Bootstrap::TemporaryFixed => print!(r##"    *'"http:chrono-host-bootstrap"'*|*'"chrono-host-bootstrap"'*)
         cp .config/mise/conf.d/chrono-harness.toml "$scratch/mise.toml"
         mise config get --file "$scratch/mise.toml" "$key" > "$scratch/pin"
@@ -150,9 +169,11 @@ case "$disabled" in
         executable=$(mise which chrono-host-bootstrap)
         ;;
 "##),
+            Bootstrap::ActionFixed => unreachable!(),
         }
     }
     print!(r##"esac
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
     digest_record=$(sha256sum < "$executable")
@@ -189,7 +210,7 @@ fn emit_mise() {
 template_bootstrap_checksum = """
 "##);
     for selected in [true, false] {
-        match bootstrap(false, selected) {
+        match bootstrap(false, false, selected) {
             Bootstrap::InstalledDynamic => {
                 println!("{{%- if vars.selected_chrono_host_bootstrap is defined and vars.selected_chrono_host_bootstrap -%}}");
                 println!("  {{%- set selection = read_toml(path=vars.chrono_selection) -%}}");
@@ -207,7 +228,7 @@ template_bootstrap_checksum = """
 {{%- endif -%}}
 """
 "##),
-            Bootstrap::TemporaryFixed => unreachable!(),
+            Bootstrap::TemporaryFixed | Bootstrap::ActionFixed => unreachable!(),
         }
     }
     print!(r##"
@@ -249,7 +270,6 @@ if [ "$requests" = '[]' ]; then
     }
     print!(r##"fi
 
-mise which chrono-pr >/dev/null
 binding=$(jq -cs '
     if length == 1 and (.[0] | type == "object")
     then .[0] | [.repository, .base]
@@ -266,7 +286,7 @@ if [ "$binding" != "$expected" ]; then
     }
     println!("fi");
     match host_check(true, true, true, true) {
-        HostCheck::ReadReminders => println!("mise exec -- chrono-pr pr-reminders"),
+        HostCheck::ReadReminders => println!(r##""${{3:?missing verified chrono-pr executable}}" pr-reminders"##),
         _ => unreachable!(),
     }
 }

@@ -19,7 +19,6 @@ if [ "$requests" = '[]' ]; then
     exit 0
 fi
 
-mise which chrono-pr >/dev/null
 binding=$(jq -cs '
     if length == 1 and (.[0] | type == "object")
     then .[0] | [.repository, .base]
@@ -30,4 +29,4 @@ if [ "$binding" != "$expected" ]; then
     echo 'chrono-pr repository or base differs from this GitHub host' >&2
     exit 1
 fi
-mise exec -- chrono-pr pr-reminders
+"${3:?missing verified chrono-pr executable}" pr-reminders

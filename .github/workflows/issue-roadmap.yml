@@ -31,14 +31,9 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Install the release verifier
-        shell: bash
-        run: |
-          set -euo pipefail
-          directory=$(mktemp -d "$RUNNER_TEMP/release-tool.XXXXXXXX")
-          curl --fail --silent --show-error --location "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.12/chrono-host-release-linux-x86_64" -o "$directory/chrono-host-release"
-          (cd "$directory" && echo "06f52284ad8b12a71d2402f9b844863af1a10f123b6373f6373b064487da7ab4  chrono-host-release" | sha256sum --check --status)
-          chmod 755 "$directory/chrono-host-release"
-          echo "$directory" >> "$GITHUB_PATH"
+        uses: chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f
+        with:
+          add-to-path: 'true'
 
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
@@ -56,14 +51,9 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Install the release verifier
-        shell: bash
-        run: |
-          set -euo pipefail
-          directory=$(mktemp -d "$RUNNER_TEMP/release-tool.XXXXXXXX")
-          curl --fail --silent --show-error --location "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.12/chrono-host-release-linux-x86_64" -o "$directory/chrono-host-release"
-          (cd "$directory" && echo "06f52284ad8b12a71d2402f9b844863af1a10f123b6373f6373b064487da7ab4  chrono-host-release" | sha256sum --check --status)
-          chmod 755 "$directory/chrono-host-release"
-          echo "$directory" >> "$GITHUB_PATH"
+        uses: chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f
+        with:
+          add-to-path: 'true'
 
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:

@@ -12,7 +12,8 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: 预期结果
-      description: 说明同一输入应得到的结果。
+      label: 预期结果与验收项
+      description: '在方框后写出按复现步骤应观察到的结果，每项单独一行。例如 `- [ ] 输入不存在的文件路径时，命令返回非零退出码`。'
+      value: '- [ ] '
     validations:
       required: true
