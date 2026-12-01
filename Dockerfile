@@ -6,7 +6,7 @@ FROM deps AS build
 COPY src/ src/
 RUN cargo build --release --locked --bin nyx-llm
 
-FROM debian:bookworm-slim AS base
+FROM debian:trixie-slim AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl bash tar gzip xz-utils libdbus-1-3 git procps && \
     rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 tester && chmod 0700 /home/tester && install -d -o tester -g tester /workspace
 ENV LANG=C.UTF-8 TERM=xterm-256color
