@@ -1,5 +1,5 @@
 name: 提出改进
-description: 需要新增或改进现有能力。
+description: 提出新功能、工程任务或跨仓路线图。
 labels: [enhancement]
 body:
   - type: textarea
@@ -12,7 +12,8 @@ body:
   - type: textarea
     id: outcome
     attributes:
-      label: 怎样算完成？
-      description: 说明能实际观察或验证的结果。
+      label: 验收项
+      description: '在方框后写出使用方能验证的结果，每项单独一行。例如 `- [ ] 新建仓库的 Issue 表单显示验收项`。'
+      value: '- [ ] '
     validations:
       required: true
