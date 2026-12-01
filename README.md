@@ -4,7 +4,9 @@
 
 ## 打开界面
 
-在装有 Docker 的 macOS 上，下载并解压本仓源码，双击 **Nyx LLM.command**。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。Linux 或 WSL 用户从本目录打开 `./nyx-llm`。已取得 Linux 原生二进制的用户也可以在终端直接打开它。
+**Apple Silicon Mac** 可以下载构建工件 **Nyx-LLM-macOS-arm64.zip**，解压后双击 **Nyx LLM.command**。这个包只需系统终端。二进制在 Linux Docker 中构建并静态校验，使用 ad hoc 签名，尚未经过 Apple 公证或 macOS 实机交互验收。[GitHub 构建与下载](https://github.com/ChronoAIProject/nyx-llm-cli/actions/workflows/nyx-llm-cli.yml?query=branch%3Adev)
+
+**Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
 1. 选择 **NyxID → 设备登录**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选「继续登录」。
 2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择安装，再选择「配置连接和模型」。

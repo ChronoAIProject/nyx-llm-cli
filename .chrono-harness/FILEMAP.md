@@ -25,3 +25,5 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | .github/workflows/nyx-llm-cli.yml | GitHub push、PR 或手动运行 | 与本地同入口验证候选 | 各作业使用 workflow 的时间上限 |
 | README.md | 使用说明 | 首次配置和脚本用户 | 对照实际 TUI、CLI 和数据目录 |
 | docs/roadmap.md | 设计和里程碑 | 实施者、维护者按 issue 验收交付 | 最终结果进入对应 GitHub 事项 |
+| packaging/build-macos.sh | macOS 下载包，锁定的 Rust 及带 SHA-256 校验的 Zig | Ubuntu Docker 交叉构建 Apple Silicon 程序，并打包终端启动器 | Mach-O、最低系统版本、依赖、签名和包内权限静态检查。GitHub Actions 工件保留 30 天 |
+| packaging/Nyx LLM.command | 原生 Mac 包的 Finder 入口 | 建立产品私有工作目录，然后执行同包的 Rust 程序 | ZIP 内权限和解包行为 |
