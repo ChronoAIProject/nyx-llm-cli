@@ -1,6 +1,6 @@
 _commit: v0.1.55
 _src_path: gh:chrono-harness/chrono-harness-copier
-dev_branch: ''
+dev_branch: "dev"
 features:
 - cache
 - ci
@@ -31,7 +31,7 @@ manage_roadmap: true
 project_guide: ''
 publisher_workflow: Release
 release_plan: {}
-repository: ''
+repository: "ChronoAIProject/nyx-llm-cli"
 required_check: check
 tool_install_channels: preview
 tool_versions: {}
