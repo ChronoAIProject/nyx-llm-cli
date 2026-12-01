@@ -27,3 +27,4 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | docs/roadmap.md | 设计和里程碑 | 实施者、维护者按 issue 验收交付 | 最终结果进入对应 GitHub 事项 |
 | packaging/build-macos.sh | macOS 下载包，锁定的 Rust 及带 SHA-256 校验的 Zig | Ubuntu Docker 交叉构建 Apple Silicon 程序，并打包终端启动器 | Mach-O、最低系统版本、依赖、签名和包内权限静态检查。GitHub Actions 工件保留 30 天 |
 | packaging/Nyx LLM.command | 原生 Mac 包的 Finder 入口 | 建立产品私有工作目录，然后执行同包的 Rust 程序 | ZIP 内权限和解包行为 |
+| packaging/bundle.py | ZIP 打包与权限校验 | 构建脚本调用 Python 标准库打包两个可执行文件并回读 ZIP | 与下载包一起在 Docker 内验收 |
