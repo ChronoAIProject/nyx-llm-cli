@@ -578,6 +578,18 @@
       "edges": []
     },
     {
+      "path": "install.sh",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
+    },
+    {
       "path": "nyx-llm",
       "owner": "launcher",
       "surface": "product",
@@ -722,6 +734,18 @@
     },
     {
       "path": "tests/terminal.rs",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
+    },
+    {
+      "path": "tests/test_install.py",
       "owner": "launcher",
       "surface": "product",
       "cost": "unmeasured",

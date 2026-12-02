@@ -22,6 +22,10 @@ COPY tests/terminal.rs tests/identity_journey.rs tests/vendor_journey.rs tests/
 RUN cargo test --release --locked --no-run --message-format=json > /tmp/test-programs.jsonl && \
     mkdir /checks && python3 -c 'import json,shutil; objs=map(json.loads,open("/tmp/test-programs.jsonl")); [shutil.copy(o["executable"],"/checks/"+("unit" if o["target"]["kind"]==["bin"] else o["target"]["name"])) for o in objs if o.get("executable") and o.get("profile",{}).get("test")]'
 
+COPY install.sh ./install.sh
+COPY tests/test_install.py tests/test_install.py
+RUN python3 tests/test_install.py
+
 FROM base AS offline
 COPY --from=checks /checks /checks
 ENV NYX_ACCEPTANCE_BIN=/usr/local/bin/nyx-llm
