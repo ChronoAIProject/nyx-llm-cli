@@ -39,6 +39,7 @@ enum Action {
     Verify,
     Logout,
     Configure(Tool),
+    OtherConnections(Tool),
     Connect(Tool),
     Browse(String, Option<String>),
     Qr(String, Option<String>),
@@ -296,7 +297,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     Ok(page)
 }
 
-fn services_page(store: &Store, tool: Tool) -> Result<Page> {
+fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     let nyx = Nyx::new(store)?;
     if let Err(error) = nyx.token() {
         let mut page = Page::new(
@@ -315,9 +316,9 @@ fn services_page(store: &Store, tool: Tool) -> Result<Page> {
         );
         return Ok(page);
     }
-    let services = nyx.services(tool)?;
+    let services = nyx.services(tool, all)?;
     let intro = if services.is_empty() {
-        "尚无可用连接。请先添加供应商连接。若已添加，请在 NyxID 中授权当前 Agent Key 访问该连接，或返回「设备登录」并在授权页选中它。"
+        "列表中没有连接。已有多协议网关可查看其他连接。新用户可添加供应商连接，并在设备登录时授权访问。"
     } else {
         "按连接名称和实例 ID 选择。选择后可以查看模型或输入模型 ID。"
     };
@@ -328,6 +329,13 @@ fn services_page(store: &Store, tool: Tool) -> Result<Page> {
             title,
             format!("连接地址  {}", visible(&service.endpoint)),
             Action::Models(tool, Rc::new(service)),
+        );
+    }
+    if !all {
+        page.item(
+            "按当前客户端协议使用其他连接",
+            "用于支持多种协议的网关。请确认上游支持本客户端的请求格式。",
+            Action::OtherConnections(tool),
         );
     }
     page.item(
@@ -740,7 +748,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             Nyx::new(store)?.resume_once()?;
             app.reset_tool(store, tool)?;
             if tool != Tool::Nyxid {
-                app.pages.push(services_page(store, tool)?);
+                app.pages.push(services_page(store, tool, false)?);
             }
             app.message("设备登录已完成。", false);
         }
@@ -752,8 +760,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             let result = Nyx::new(store)?.logout()?;
             app.message(result, false);
         }
+        Action::OtherConnections(tool) => app.pages.push(services_page(store, tool, true)?),
         Action::Configure(tool) => {
-            let page = services_page(store, tool)?;
+            let page = services_page(store, tool, false)?;
             app.reset_tool(store, tool)?;
             app.pages.push(page);
         }

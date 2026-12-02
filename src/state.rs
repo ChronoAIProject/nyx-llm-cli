@@ -77,6 +77,8 @@ pub fn write<T: Serialize>(p: &Path, value: &T) -> Result<()> {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
+    #[serde(default)]
+    pub pin_instance: bool,
     pub id: String,
     pub name: String,
     pub base: String,
@@ -198,6 +200,7 @@ mod tests {
         let store = Store(dir.path().to_path_buf());
         let t = Tool::Codex;
         let first = Selection {
+            pin_instance: false,
             id: "1".into(),
             name: "work".into(),
             base: "https://nyx.example".into(),
