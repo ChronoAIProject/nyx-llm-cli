@@ -7,7 +7,7 @@
 本仓通过 Copier 保存工具选择。在干净的 Git 工作区运行以下命令，可将模板更新到指定正式版，并让已选工具跟随最新正式版。
 
 ```sh
-uvx --from copier==9.19.1 copier update --defaults --vcs-ref v0.1.62 \
+uvx --from copier==9.19.1 copier update --defaults --vcs-ref v0.1.67 \
   --answers-file .chrono-harness/template-answers.yml -d tool_install_channels=stable
 mise run harness-setup
 ```
@@ -50,4 +50,4 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 ## 文件检查
 
-机器登记在 [FILEMAP.json](FILEMAP.json)。本仓在原有业务工作流中验证Docker 离线运行、联网服务与 macOS 安装包。离线检查的输入也登记在 FILEMAP。
+机器登记在 [FILEMAP.json](FILEMAP.json)。本仓在原有业务工作流中验证 Docker 离线运行、联网服务与 macOS 安装包。修改已登记的 Rust 源文件时，文件检查按登记调用 `scripts/docker-test.sh`。新增文件漏登时，检查报告给出具体路径。PR 和 `dev` 推送的 `check` 作业使用绿色模板 v0.1.11 的操作诊断格式 `chrono-log/v1`。

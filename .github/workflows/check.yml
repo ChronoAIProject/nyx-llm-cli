@@ -28,7 +28,7 @@ jobs:
           MISE_DISABLE_TOOLS: http:chrono-host-bootstrap,http:chrono-pr
       - name: Install the fixed PR client
         id: pr-client
-        uses: chrono-harness/chrono-harness-pr@d80d417621a6c0e92632bbb100b8ac112f70276b
+        uses: chrono-harness/chrono-harness-pr@f5a716ecdbe94633ff892d3b0f5e876e9a884a5f
       - name: Register the verified Action binaries with mise
         env:
           BOOTSTRAP: ${{ steps.host-bootstrap.outputs.executable }}
