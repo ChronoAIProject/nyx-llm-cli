@@ -6,7 +6,7 @@ mod ui;
 
 use anyhow::{Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
-use nyx::Nyx;
+use nyx::{Nyx, Upstream};
 use state::{Store, Tool};
 use std::io::{self, IsTerminal, Write};
 
@@ -49,7 +49,11 @@ enum Action {
     /// 注销本应用 NyxID 会话
     Logout,
     /// 创建供应商连接，打印浏览器授权地址
-    Connect { tool: Tool },
+    Connect {
+        tool: Tool,
+        #[arg(long, value_enum, default_value = "official")]
+        upstream: Upstream,
+    },
     /// 列出协议匹配的连接
     Services {
         tool: Tool,
@@ -100,7 +104,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
                 io::stdin().is_terminal() && io::stdout().is_terminal(),
                 "TUI 需要交互终端"
             );
-            ui::run(&store)?
+            return ui::run(&store);
         }
         Action::Status => {
             for t in Tool::ALL {
@@ -145,7 +149,9 @@ fn execute(action: Option<Action>) -> Result<i32> {
         Action::Logout => {
             println!("{}", Nyx::new(&store)?.logout()?);
         }
-        Action::Connect { tool } => println!("{}", Nyx::new(&store)?.connect(tool)?),
+        Action::Connect { tool, upstream } => {
+            println!("{}", Nyx::new(&store)?.connect(tool, upstream)?)
+        }
         Action::Services { tool, all } => {
             let n = Nyx::new(&store)?;
             for s in n.services(tool, all)? {
