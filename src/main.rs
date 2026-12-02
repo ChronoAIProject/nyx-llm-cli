@@ -29,7 +29,7 @@ enum Switch {
 enum Action {
     /// 打开中文全屏界面
     Tui,
-    /// 显示应用私有安装与当前模型
+    /// 显示 PATH、应用内的安装路径与当前模型
     Status,
     /// 安装应用专用副本
     Install { tool: Tool },
@@ -109,17 +109,17 @@ fn execute(action: Option<Action>) -> Result<i32> {
         Action::Status => {
             for t in Tool::ALL {
                 let s = store.settings(t)?;
+                let installations = store.installations(t);
                 println!(
-                    "{}  {}  {}  自动更新{}",
+                    "{}  {}  {}  应用内自动更新{}",
                     t.label(),
-                    if store.binary(t).is_ok() {
-                        "已安装"
-                    } else {
-                        "未安装"
-                    },
+                    installations.status(),
                     s.current.map(|r| r.selection.model).unwrap_or_default(),
                     if s.auto_update { "开" } else { "关" }
                 );
+                for location in installations.locations() {
+                    println!("  {location}");
+                }
             }
         }
         Action::Install { tool } => {

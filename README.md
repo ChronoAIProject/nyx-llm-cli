@@ -33,6 +33,8 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 直接运行原生 Rust 二进制时，客户端使用调用者的当前工作目录。应用将管理数据写入 `~/.config/nyx-llm-cli/rust-v1/`。设置 `NYX_LLM_STATE_DIR` 可更换父目录。工具安装在各自的私有版本目录，验证可运行后切换。应用调用的厂商客户端使用私有 HOME。
 
+打开工具页或运行 `nyx-llm status` 可以查看安装位置。应用按启动它的 shell 导出的 `PATH` 顺序显示第一个可执行命令。Bash 用户在已加载 `.bashrc` 的终端中启动即可。用 Docker 启动时显示容器内的命令。选择「安装」后，应用将专用副本放在 `~/.config/nyx-llm-cli/rust-v1/<工具名>/versions/`，并在详情中显示当前使用的文件。启动、登录和自动更新使用应用内副本。
+
 旧版 Python 曾经写入厂商配置并在状态目录保存原件。新版本从独立目录开始，模型选择历史从第一次设置起记录。旧版原件和清单仍在原位置。如需恢复旧版曾经改写的文件，使用原安装版本的恢复入口。[旧版说明与快照命令](https://github.com/ChronoAIProject/nyx-llm-cli/tree/81d04aa16f43443b84caf093126f6d1f6e69145f)
 
 ## 脚本入口

@@ -190,11 +190,7 @@ fn home(store: &Store) -> Page {
         "首次使用请先选择要使用的工具，按回车查看安装和配置步骤。",
     );
     for tool in Tool::ALL {
-        let status = if store.binary(tool).is_ok() {
-            "已安装"
-        } else {
-            "待安装"
-        };
+        let installations = store.installations(tool);
         let help = match tool {
             Tool::Nyxid => "管理 NyxID 设备登录、账户和部署地址。",
             Tool::Codex => "安装 OpenAI Codex，使用 NyxID 连接选择模型后启动。",
@@ -202,7 +198,7 @@ fn home(store: &Store) -> Page {
             Tool::Agy => "安装 Google Antigravity，选择支持 Google 协议的模型后启动。",
         };
         page.item(
-            format!("{}  ·  {status}", tool.label()),
+            format!("{}  ·  {}", tool.label(), installations.status()),
             help,
             Action::Tool(tool),
         );
@@ -212,9 +208,10 @@ fn home(store: &Store) -> Page {
 
 fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     let settings = store.settings(tool)?;
-    let installed = store.binary(tool).is_ok();
+    let installations = store.installations(tool);
+    let installed = installations.managed.is_some();
     let model = settings.current.as_ref().map(|r| &r.selection);
-    let intro = if tool == Tool::Nyxid {
+    let mut intro = if tool == Tool::Nyxid {
         format!("当前部署  {}", visible(Nyx::new(store)?.base.as_str()))
     } else if let Some(selection) = model {
         format!(
@@ -225,11 +222,22 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     } else {
         "首次配置时需要 NyxID 账户，在网页授权后即可选择连接和模型。".into()
     };
+    for location in installations.locations() {
+        intro.push('\n');
+        intro.push_str(&location);
+    }
     let mut page = Page::new(tool.label(), intro);
     if !installed {
         page.item(
-            format!("安装 {}", tool.label()),
-            "从官方渠道安装到本应用的私有目录。",
+            format!("安装 {} 的应用内副本", tool.label()),
+            format!(
+                "从官方渠道安装到 {}，供本应用登录或启动。",
+                store
+                    .dir(tool)
+                    .join("versions")
+                    .to_string_lossy()
+                    .escape_debug()
+            ),
             Action::Install(tool, false),
         );
     }
@@ -292,7 +300,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
         "关闭"
     };
     page.item(
-        format!("自动更新  ·  {state}"),
+        format!("应用内自动更新  ·  {state}"),
         "切换自动更新。开启后，使用工具时会按更新周期检查。",
         Action::Auto(tool, !settings.auto_update),
     );
