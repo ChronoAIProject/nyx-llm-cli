@@ -47,3 +47,7 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 ```
 
 要保留依赖更新 PR 并手动合并，在数据文件中设置 `dependabot_auto_merge: false`。要停用定期版本更新，设置 `dependabot_updates: []`。检查并提交生成的 `.github/dependabot.yml`、`.github/workflows/dependabot-auto-merge.yml` 和模板答案的变更。GitHub 的安全更新可在仓库设置中单独管理。
+
+## 文件检查
+
+机器登记在 [FILEMAP.json](FILEMAP.json)。本仓在原有业务工作流中验证Docker 离线运行、联网服务与 macOS 安装包。离线检查的输入也登记在 FILEMAP。
