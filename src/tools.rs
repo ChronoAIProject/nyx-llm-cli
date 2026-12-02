@@ -294,17 +294,23 @@ impl Store {
             }
             Tool::Claude | Tool::Agy => {}
         }
-        let status = installer
+        // Installers print shell setup advice containing the temporary staging
+        // directory. Present the final user path on success and keep diagnostics
+        // for a failed installation.
+        let output = installer
             .arg(&script)
             .env("CODEX_NON_INTERACTIVE", "1")
             .env("CI", "1")
             .current_dir(home)
             .stdin(Stdio::null())
-            .status()?;
+            .output()?;
         ensure!(
-            status.success(),
-            "Failed to install {} ({status})",
-            tool.label()
+            output.status.success(),
+            "Failed to install {} ({}): {}{}",
+            tool.label(),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
 
         let candidate = home.join(".local/bin").join(tool.name());

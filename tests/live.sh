@@ -17,7 +17,16 @@ for tool in nyxid codex claude agy; do
     if nyx-llm install "$tool"; then echo "overwrote $blocker" >&2; exit 1; fi
     test "$(cat "$blocker")" = "existing file for $tool"
     rm "$blocker"
-    timeout 240 nyx-llm install "$tool"
+    install_log=/tmp/nyx-tool-install.log
+    if ! timeout 240 nyx-llm install "$tool" > "$install_log" 2>&1; then
+        cat "$install_log" >&2
+        exit 1
+    fi
+    cat "$install_log"
+    if grep -F '.nyx-install-' "$install_log"; then
+        echo "Installation displayed a temporary directory" >&2
+        exit 1
+    fi
     test -x "$HOME/.local/bin/$tool"
     timeout 15 nyx-llm install "$tool"
     timeout 240 nyx-llm update "$tool"
