@@ -76,7 +76,15 @@
       "language": "sh",
       "path": "nyx-llm",
       "test_script": "offline-tests",
-      "actions": {}
+      "actions": {
+        "launch": {
+          "operation": "run.nyx-llm",
+          "tool": "sh",
+          "argv": [
+            "nyx-llm"
+          ]
+        }
+      }
     },
     {
       "id": "offline-tests",
