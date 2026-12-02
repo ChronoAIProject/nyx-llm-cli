@@ -5,7 +5,7 @@ program_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 state_dir=${NYX_LLM_STATE_DIR-"$HOME/.config/nyx-llm-cli"}
 case "$state_dir" in
     /*) ;;
-    *) echo 'NYX_LLM_STATE_DIR 需要使用绝对路径。' >&2; exit 1 ;;
+    *) echo 'NYX_LLM_STATE_DIR must be an absolute path.' >&2; exit 1 ;;
 esac
 workspace="$state_dir/rust-v1/workspace"
 mkdir -p "$workspace"

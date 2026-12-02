@@ -53,8 +53,8 @@ impl Store {
         let build = root
             .join("active")
             .canonicalize()
-            .with_context(|| format!("请先安装 {}", t.label()))?;
-        ensure!(build.parent() == Some(root.as_path()), "无效的工具安装目录");
+            .with_context(|| format!("Install {} first", t.label()))?;
+        ensure!(build.parent() == Some(root.as_path()), "Invalid tool installation directory");
         for bin in [".local/bin", "bin", ".cargo/bin"] {
             let path = build.join(bin).join(t.name());
             if let Ok(p) = path.canonicalize()
@@ -65,7 +65,7 @@ impl Store {
                 return Ok(p);
             }
         }
-        anyhow::bail!("{} 安装中缺少可执行文件", t.label())
+        anyhow::bail!("The {} installation is missing its executable", t.label())
     }
     pub fn install(&self, t: Tool, update: bool) -> Result<()> {
         let _lock = self.lock(t)?;
@@ -130,7 +130,7 @@ impl Store {
             .arg(url)
             .current_dir(home)
             .status()?;
-        ensure!(status.success(), "下载 {} 安装器失败 ({status})", t.label());
+        ensure!(status.success(), "Failed to download the {} installer ({status})", t.label());
         io::Write::flush(&mut script)?;
         let status = isolated(shell, home)?
             .arg(script.path())
@@ -139,7 +139,7 @@ impl Store {
             .current_dir(home)
             .stdin(Stdio::null())
             .status()?;
-        ensure!(status.success(), "{} 安装失败 ({status})", t.label());
+        ensure!(status.success(), "Failed to install {} ({status})", t.label());
         drop(script);
         let candidate = [".local/bin", "bin", ".cargo/bin"]
             .iter()
@@ -147,7 +147,7 @@ impl Store {
                 let path = fs::canonicalize(home.join(d).join(t.name())).ok()?;
                 (path.starts_with(home) && path.is_file()).then_some(path)
             })
-            .context("官方安装器未在应用目录生成可执行文件")?;
+            .context("The official installer did not create an executable in the app directory")?;
         ensure!(
             isolated(&candidate, home)?
                 .arg("--version")
@@ -155,7 +155,7 @@ impl Store {
                 .stdin(Stdio::null())
                 .status()?
                 .success(),
-            "新版本无法启动"
+            "The new version could not start"
         );
         let temp_link = home.join(".activate");
         symlink(home.file_name().unwrap(), &temp_link)?;

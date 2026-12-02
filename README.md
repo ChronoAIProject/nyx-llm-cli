@@ -1,6 +1,6 @@
 # Nyx LLM
 
-在中文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 用户和 TUI 用户运行同一份 Rust 程序。
+在英文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 子命令和全屏菜单使用同一份 Rust 程序，界面只提供英文。
 
 ## 本机安装
 
@@ -20,10 +20,10 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 **Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
-1. 选择 **NyxID → 设备登录**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选「继续登录」。
-2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择安装，再选择「配置连接和模型」。
-3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选「按当前客户端协议使用其他连接」。上游需要支持该客户端的协议。选择「添加供应商连接 → llm.aelf.dev」后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按「已填写，读取连接」。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
-4. 从工具页选择「启动」。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
+1. 选择 **NyxID → Device sign-in**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选 **Continue sign-in**。
+2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择 **Install** 对应的工具，再选择 **Set connection and model**。
+3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选 **Use other connections with this protocol**。上游需要支持该客户端的协议。选择 **Add provider connection → llm.aelf.dev**后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按 **Load connections**。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
+4. 从工具页选择对应的 **Launch** 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
 
 自托管用户可以在 NyxID 工具页修改部署地址。Docker 内的回环地址指向容器本身。浏览器授权所用的页面地址须能从执行批准的设备访问。
 

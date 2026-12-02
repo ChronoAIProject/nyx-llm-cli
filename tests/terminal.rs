@@ -148,7 +148,7 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, marker)?;
     }
-    assert!(f.call(&[])?.contains("Usage:"));
+    assert!(f.call(&[])?.contains("Manage private AI clients with NyxID"));
     assert!(f.call(&["services", "codex"])?.contains("work"));
     assert!(
         f.call(&["models", "codex", "--service", "work"])?
@@ -190,7 +190,8 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
             "bad",
         ])
         .output()?;
-    assert!(!bad.status.success());
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8(bad.stderr)?.contains("Connection unavailable"));
     assert!(f.call(&["status"])?.contains("sample-a"));
     for marker in markers {
         assert_eq!(fs::read(f.home.path().join(marker))?, marker.as_bytes());
@@ -301,13 +302,13 @@ fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
     let mut p = Pty::start(f.command())?;
     p.expect("NyxID")?;
     p.send(b"\x1b[B\r")?;
-    p.expect("安装 Codex")?;
+    p.expect("Install Codex")?;
     p.send(b"\x1b[B\r")?;
     p.expect("My Work")?;
     p.send(b"\r")?;
     p.expect("sample-a")?;
     p.send(b"\r")?;
-    p.expect("已应用模型")?;
+    p.expect("Applied model")?;
     p.send(b"q")?;
     p.expect("\x1b[?1049l")?;
     ensure!(p.child.wait()?.success(), "TUI 退出失败");
@@ -346,7 +347,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
     let mut terminal = Pty::start(command)?;
     terminal.expect("NyxID")?;
     terminal.send(b"\x1b[B\r")?;
-    terminal.expect("安装 Codex")?;
+    terminal.expect("Install Codex")?;
     terminal.send(b"\x1b[B\r")?;
     terminal.expect("My Work")?;
     terminal.send(b"\x1b[F\r")?;
@@ -364,7 +365,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
         .env("NYX_LLM_BROWSER_DIR", dir.path())
         .env("NYX_LLM_BROWSER_RESULT", "failed");
     let mut terminal = Pty::start(resumed)?;
-    terminal.expect("无法打开浏览器")?;
+    terminal.expect("Could not open the browser")?;
     assert!(!dir.path().join("url").exists());
     terminal.send(b"\r")?;
     terminal.expect("My Work")?;

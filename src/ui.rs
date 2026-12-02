@@ -110,16 +110,16 @@ impl Page {
     }
     fn qr(address: &str, device_code: Option<&str>) -> Result<Self> {
         let image = QrCode::with_error_correction_level(address.as_bytes(), EcLevel::L)
-            .context("无法将此网址生成二维码，请使用原网址")?
+            .context("Could not generate a QR code. Open the URL directly")?
             .render::<Dense1x2>()
             .build();
-        let mut intro = format!("网址  {}", visible(address));
+        let mut intro = format!("URL: {}", visible(address));
         if let Some(code) = device_code {
-            intro.push_str(&format!("\n设备码    {}", visible(code)));
+            intro.push_str(&format!("\nDevice code: {}", visible(code)));
         }
-        let mut page = Self::new("手机扫码", intro);
+        let mut page = Self::new("Scan QR code", intro);
         page.qr = Some(image);
-        page.item("返回", "返回网页授权操作。", Action::Back);
+        page.item("Back", "Return to the authorization options.", Action::Back);
         Ok(page)
     }
     fn key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -186,20 +186,20 @@ impl Page {
 
 fn home(store: &Store) -> Page {
     let mut page = Page::new(
-        "工具列表",
-        "首次使用请先选择要使用的工具，按回车查看安装和配置步骤。",
+        "Tools",
+        "Select a tool and press Enter to install or configure it.",
     );
     for tool in Tool::ALL {
         let status = if store.binary(tool).is_ok() {
-            "已安装"
+            "installed"
         } else {
-            "待安装"
+            "not installed"
         };
         let help = match tool {
-            Tool::Nyxid => "管理 NyxID 设备登录、账户和部署地址。",
-            Tool::Codex => "安装 OpenAI Codex，使用 NyxID 连接选择模型后启动。",
-            Tool::Claude => "安装 Claude Code，选择支持 Anthropic 协议的模型后启动。",
-            Tool::Agy => "安装 Google Antigravity，选择支持 Google 协议的模型后启动。",
+            Tool::Nyxid => "Manage device sign-in, your account, and the NyxID deployment URL.",
+            Tool::Codex => "Install OpenAI Codex, select a model through NyxID, and launch it.",
+            Tool::Claude => "Install Claude Code and launch it with an Anthropic-compatible model.",
+            Tool::Agy => "Install Google Antigravity and launch it with a Google-compatible model.",
         };
         page.item(
             format!("{}  ·  {status}", tool.label()),
@@ -215,85 +215,85 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     let installed = store.binary(tool).is_ok();
     let model = settings.current.as_ref().map(|r| &r.selection);
     let intro = if tool == Tool::Nyxid {
-        format!("当前部署  {}", visible(Nyx::new(store)?.base.as_str()))
+        format!("Deployment: {}", visible(Nyx::new(store)?.base.as_str()))
     } else if let Some(selection) = model {
         format!(
-            "当前模型  {}  ·  {}",
+            "Current model: {}  ·  {}",
             visible(&selection.name),
             visible(&selection.model)
         )
     } else {
-        "首次配置时需要 NyxID 账户，在网页授权后即可选择连接和模型。".into()
+        "Sign in to NyxID in your browser, then select a connection and model.".into()
     };
     let mut page = Page::new(tool.label(), intro);
     if !installed {
         page.item(
-            format!("安装 {}", tool.label()),
-            "从官方渠道安装到本应用的私有目录。",
+            format!("Install {}", tool.label()),
+            "Install the official release in this app's private directory.",
             Action::Install(tool, false),
         );
     }
     if tool == Tool::Nyxid {
         page.item(
-            "设备登录",
-            "取得授权网址和设备码，可在另一台设备上完成批准。",
+            "Device sign-in",
+            "Get a URL and device code. You can approve the request on another device.",
             Action::Login(tool),
         );
         page.item(
-            "继续已有授权",
-            "批准后继续先前的设备登录请求。",
+            "Resume device sign-in",
+            "Resume the pending sign-in after approving it in your browser.",
             Action::Resume(tool),
         );
-        page.item("查看登录状态", "验证当前部署的账户授权。", Action::Verify);
+        page.item("Check sign-in status", "Verify your credentials for this deployment.", Action::Verify);
         page.item(
-            "修改部署地址",
-            "填写自托管 NyxID 地址，账户按部署隔离保存。",
+            "Change deployment URL",
+            "Enter your self-hosted NyxID URL. Each deployment has its own account settings.",
             Action::Deployment,
         );
         page.item(
-            "退出当前账户",
-            "结束本应用在当前部署的登录。",
+            "Sign out",
+            "End this app's session on the current deployment.",
             Action::Logout,
         );
     } else {
         if installed && model.is_some() {
             page.item(
-                format!("启动 {}", tool.label()),
-                "使用当前模型启动客户端。退出客户端后会返回这里。",
+                format!("Launch {}", tool.label()),
+                "Launch the client with the current model. Exit the client to return here.",
                 Action::Launch(tool),
             );
         }
         page.item(
-            "配置连接和模型",
-            "读取兼容的连接。首次使用时可登录 NyxID，并从网页添加供应商。",
+            "Set connection and model",
+            "View compatible connections. Sign in to NyxID to add a provider in your browser.",
             Action::Configure(tool),
         );
         page.item(
-            "设备登录",
-            "用浏览器批准账户授权，之后可选择连接。",
+            "Device sign-in",
+            "Approve access in your browser, then select a connection.",
             Action::Login(tool),
         );
         page.item(
-            "恢复历史模型",
-            "选择之前使用过的连接和模型。",
+            "Restore a previous model",
+            "Choose a previously used connection and model.",
             Action::History(tool),
         );
     }
     if installed {
         page.item(
-            format!("更新 {}", tool.label()),
-            "下载并验证官方版本后切换到新版本。",
+            format!("Update {}", tool.label()),
+            "Download and verify the official release, then activate it.",
             Action::Install(tool, true),
         );
     }
     let state = if settings.auto_update {
-        "开启"
+        "on"
     } else {
-        "关闭"
+        "off"
     };
     page.item(
-        format!("自动更新  ·  {state}"),
-        "切换自动更新。开启后，使用工具时会按更新周期检查。",
+        format!("Auto-update  ·  {state}"),
+        "Turn scheduled update checks at launch on or off.",
         Action::Auto(tool, !settings.auto_update),
     );
     Ok(page)
@@ -303,46 +303,46 @@ fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     let nyx = Nyx::new(store)?;
     if let Err(error) = nyx.token() {
         let mut page = Page::new(
-            "登录 NyxID",
-            format!("{}。登录后可继续选择连接。", visible(error.to_string())),
+            "Sign in to NyxID",
+            format!("{}. Sign in to select a connection.", visible(error.to_string())),
         );
         page.item(
-            "设备登录",
-            "在浏览器中输入设备码，授权本应用访问 NyxID。",
+            "Device sign-in",
+            "Enter the device code in your browser to authorize this app.",
             Action::Login(tool),
         );
         page.item(
-            "继续已有授权",
-            "如果已经在网页批准，直接继续上次的请求。",
+            "Resume device sign-in",
+            "Continue the pending request after approving it in your browser.",
             Action::Resume(tool),
         );
         return Ok(page);
     }
     let services = nyx.services(tool, all)?;
     let intro = if services.is_empty() {
-        "列表中没有连接。已有多协议网关可查看其他连接。新用户可添加供应商连接，并在设备登录时授权访问。"
+        "No connections found. For a multi-protocol gateway, try other connections. To add a provider, create a connection and grant access during device sign-in."
     } else {
-        "按连接名称和实例 ID 选择。选择后可以查看模型或输入模型 ID。"
+        "Select a connection by name and instance ID, then select or enter a model ID."
     };
-    let mut page = Page::new(format!("{} · 选择连接", tool.label()), intro);
+    let mut page = Page::new(format!("{} · Select a connection", tool.label()), intro);
     for service in services {
         let title = format!("{}  ·  {}", visible(&service.name), visible(&service.id));
         page.item(
             title,
-            format!("连接地址  {}", visible(&service.endpoint)),
+            format!("Endpoint: {}", visible(&service.endpoint)),
             Action::Models(tool, Rc::new(service)),
         );
     }
     if !all {
         page.item(
-            "按当前客户端协议使用其他连接",
-            "用于支持多种协议的网关。请确认上游支持本客户端的请求格式。",
+            "Use other connections with this protocol",
+            "For multi-protocol gateways, check that the upstream supports this client's request format.",
             Action::OtherConnections(tool),
         );
     }
     page.item(
-        "添加供应商连接",
-        "在 NyxID 的连接页面授权供应商。",
+        "Add provider connection",
+        "Authorize a provider on the NyxID connection page.",
         Action::Providers(tool),
     );
     Ok(page)
@@ -353,12 +353,12 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
     let (models, intro) = match nyx.models(&service) {
         Ok(models) if models.is_empty() => (
             models,
-            "此连接未公布模型列表。请填写供应商提供的模型 ID。".into(),
+            "This connection has no model list. Enter the model ID from your provider.".into(),
         ),
         Ok(models) => (
             models,
             format!(
-                "连接  {}  ·  {}",
+                "Connection: {}  ·  {}",
                 visible(&service.name),
                 visible(&service.id)
             ),
@@ -366,22 +366,22 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
         Err(error) => (
             Vec::new(),
             format!(
-                "读取模型列表失败：{}。可返回重试，或输入已知的模型 ID。",
+                "Could not load models: {}. Go back to retry or enter a known model ID.",
                 visible(format!("{error:#}"))
             ),
         ),
     };
-    let mut page = Page::new("选择模型", intro);
+    let mut page = Page::new("Select a model", intro);
     for model in models {
         page.item(
             visible(&model),
-            "将此模型应用到当前客户端。",
+            "Use this model with the current client.",
             Action::Select(tool, service.clone(), model),
         );
     }
     page.item(
-        "手动输入模型 ID",
-        "填写供应商支持的完整模型标识。",
+        "Enter model ID",
+        "Enter the full model ID from your provider.",
         Action::Manual(tool, service),
     );
     Ok(page)
@@ -443,7 +443,7 @@ fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if area.width < 20 || area.height < 6 {
         frame.render_widget(
-            Paragraph::new("请放大窗口。Esc 返回，q 退出。").wrap(Wrap { trim: false }),
+            Paragraph::new("Enlarge the window. Esc: back. q: quit.").wrap(Wrap { trim: false }),
             area,
         );
         return;
@@ -502,7 +502,7 @@ fn render(frame: &mut Frame, app: &App) {
             );
         } else {
             frame.render_widget(
-                Paragraph::new("窗口较小，请直接访问上方网址，或放大窗口扫码。")
+                Paragraph::new("Open the URL above or enlarge the window to scan the code.")
                     .wrap(Wrap { trim: false }),
                 middle,
             );
@@ -510,7 +510,7 @@ fn render(frame: &mut Frame, app: &App) {
     } else if let Some((_, value)) = &page.input {
         let input = Paragraph::new(format!("{value}▏"))
             .wrap(Wrap { trim: false })
-            .block(box_block("输入"));
+            .block(box_block("Input"));
         frame.render_widget(input, middle);
     } else {
         let (menu, detail) = if wide {
@@ -532,7 +532,7 @@ fn render(frame: &mut Frame, app: &App) {
             .map(|i| ListItem::new(i.title.as_str()))
             .collect();
         let list = List::new(items)
-            .block(box_block("操作"))
+            .block(box_block("Actions"))
             .highlight_symbol("› ")
             .highlight_style(
                 Style::default()
@@ -547,7 +547,7 @@ fn render(frame: &mut Frame, app: &App) {
         {
             frame.render_widget(
                 Paragraph::new(item.help.as_str())
-                    .block(box_block("说明"))
+                    .block(box_block("Details"))
                     .wrap(Wrap { trim: false }),
                 area,
             );
@@ -565,13 +565,13 @@ fn render(frame: &mut Frame, app: &App) {
         feedback,
     );
     let keys = if page.qr.is_some() {
-        "Enter / Esc 返回     q 退出"
+        "Enter / Esc back     q quit"
     } else if page.input.is_some() {
-        "Enter 保存  Esc 返回  Ctrl-U 清空"
+        "Enter save  Esc back  Ctrl-U clear"
     } else if body.width < 45 {
-        "↑↓ 选择  Enter 确认  Esc 返回"
+        "↑↓ move  Enter select  Esc back"
     } else {
-        "↑ ↓ 选择     Enter 确认     Esc 返回     q 退出"
+        "↑↓ move    Enter select    Esc back    q quit"
     };
     frame.render_widget(
         Paragraph::new(keys).style(Style::default().fg(ACCENT)),
@@ -662,25 +662,25 @@ fn open_form(app: &mut App, tool: Tool, url: &str) -> Result<bool> {
 
 fn form_page(tool: Tool, url: &str) -> Page {
     let mut page = Page::new(
-        "填写供应商凭据",
+        "Enter provider credentials",
         format!(
-            "连接网址  {}\n请在网页保存，然后返回这里读取连接。",
+            "Connection URL: {}\nSave your credentials in the browser, then return here to load connections.",
             visible(url)
         ),
     );
     page.item(
-        "已填写，读取连接",
-        "从 NyxID 读取账户当前可用的连接。",
+        "Load connections",
+        "Load the connections available to your NyxID account.",
         Action::Configure(tool),
     );
     page.item(
-        "重新打开网页",
-        "打开同一个填写页面。",
+        "Reopen in browser",
+        "Open the same provider form again.",
         Action::OpenForm(tool, url.into()),
     );
     page.item(
-        "显示二维码",
-        "使用手机扫码填写。",
+        "Show QR code",
+        "Scan the code with your phone to open the form.",
         Action::Qr(url.into(), None),
     );
     page
@@ -688,9 +688,9 @@ fn form_page(tool: Tool, url: &str) -> Page {
 
 fn form_feedback(app: &mut App, opened: bool) {
     if opened {
-        app.message("已请求打开浏览器。", false);
+        app.message("Requested the page in your browser.", false);
     } else {
-        app.message("无法打开浏览器，可复制上方网址或选择「显示二维码」。", true);
+        app.message("Could not open the browser. Copy the URL above or select Show QR code.", true);
     }
 }
 
@@ -708,22 +708,22 @@ fn open_browser(address: &str) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .context("无法打开浏览器，请用浏览器访问上方网址")?;
-    ensure!(result.success(), "浏览器未打开，请用浏览器访问上方网址");
+        .context("Could not open the browser. Open the URL above manually")?;
+    ensure!(result.success(), "The browser did not open. Open the URL above manually");
     Ok(())
 }
 
 fn busy(action: &Action) -> Option<&'static str> {
     match action {
-        Action::Install(..) => Some("正在安装官方工具，安装器将接管终端…"),
-        Action::Login(_) => Some("正在获取设备授权请求…"),
-        Action::Resume(_) => Some("正在继续设备授权，请先在网页完成批准…"),
-        Action::Configure(_) => Some("正在读取账户和兼容的连接…"),
-        Action::Connect(..) => Some("正在准备官方连接页面…"),
-        Action::Models(..) => Some("正在读取此连接的模型…"),
-        Action::Verify | Action::Logout => Some("正在读取账户状态…"),
-        Action::Browse(..) => Some("正在打开浏览器…"),
-        Action::Launch(_) => Some("正在移交终端…"),
+        Action::Install(..) => Some("Installing the official tool. The installer will use this terminal…"),
+        Action::Login(_) => Some("Requesting device authorization…"),
+        Action::Resume(_) => Some("Resuming device sign-in. Approve the request in your browser…"),
+        Action::Configure(_) => Some("Loading your account and compatible connections…"),
+        Action::Connect(..) => Some("Preparing the provider connection page…"),
+        Action::Models(..) => Some("Loading models for this connection…"),
+        Action::Verify | Action::Logout => Some("Checking account status…"),
+        Action::Browse(..) => Some("Opening the browser…"),
+        Action::Launch(_) => Some("Starting the client…"),
         _ => None,
     }
 }
@@ -747,44 +747,44 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::Install(tool, update) => {
             screen.handoff(|| store.install(tool, update))?;
             app.reset_tool(store, tool)?;
-            app.message(format!("{} 已就绪。", tool.label()), false);
+            app.message(format!("{} is ready.", tool.label()), false);
         }
         Action::Login(tool) => {
             let challenge = screen.handoff(|| {
-                println!("正在准备 NyxID 并获取设备码…");
+                println!("Preparing NyxID and requesting a device code…");
                 Nyx::new(store)?.login()
             })?;
             let mut page = Page::new(
-                "NyxID 设备授权",
+                "NyxID device authorization",
                 format!(
-                    "授权网址  {}\n设备码    {}\n在网页输入设备码，选中要使用的连接并批准，然后选择「继续登录」。",
+                    "Sign-in URL: {}\nDevice code: {}\nEnter the code in your browser, select your connections, and approve access. Then choose Continue sign-in.",
                     visible(&challenge.url),
                     visible(&challenge.code)
                 ),
             );
             page.item(
-                "打开授权网页",
-                "也可以在其他设备的浏览器访问上方网址。",
+                "Open authorization page",
+                "You can also open the URL above on another device.",
                 Action::Browse(challenge.url.clone(), Some(challenge.code.clone())),
             );
             page.item(
-                "继续登录",
-                "读取此请求的授权结果。离开本页后也可从 NyxID 工具页继续。",
+                "Continue sign-in",
+                "Check whether this request was approved. You can also resume it from the NyxID menu.",
                 Action::Resume(tool),
             );
             page.item(
-                "显示二维码",
-                "使用手机扫码打开网页，再输入屏幕上的设备码。",
+                "Show QR code",
+                "Scan the code with your phone, then enter the device code shown here.",
                 Action::Qr(challenge.url, Some(challenge.code)),
             );
             app.pages.push(page);
         }
         Action::Browse(url, code) => match open_browser(&url) {
-            Ok(()) => app.message("请在网页完成授权，完成后返回此窗口。", false),
+            Ok(()) => app.message("Approve access in your browser, then return here.", false),
             Err(_) => {
                 app.pages.push(Page::qr(&url, code.as_deref())?);
                 app.message(
-                    "当前环境无法打开桌面浏览器。可用手机扫码，或直接访问上方网址。",
+                    "Could not open a desktop browser. Scan the QR code or open the URL above.",
                     false,
                 );
             }
@@ -796,11 +796,11 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             if tool != Tool::Nyxid {
                 app.pages.push(services_page(store, tool, false)?);
             }
-            app.message("设备登录已完成。", false);
+            app.message("Device sign-in complete.", false);
         }
         Action::Verify => {
             Nyx::new(store)?.token()?;
-            app.message("已取得当前部署的登录凭据。", false);
+            app.message("Found sign-in credentials for this deployment.", false);
         }
         Action::Logout => {
             let result = Nyx::new(store)?.logout()?;
@@ -814,13 +814,13 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::Providers(tool) => {
             let mut page = Page::new(
-                "添加供应商连接",
-                "选择上游后，浏览器会打开 NyxID 安全填写页。",
+                "Add provider connection",
+                "Choose an upstream to open the provider form on NyxID.",
             );
             for upstream in [Upstream::Aelf, Upstream::Official] {
                 page.item(
                     upstream.label(),
-                    format!("为 {} 添加连接。", tool.label()),
+                    format!("Add a connection for {}.", tool.label()),
                     Action::Connect(tool, upstream),
                 );
             }
@@ -834,27 +834,27 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::OpenForm(tool, url) => return open_form(app, tool, &url),
         Action::Models(tool, service) => app.pages.push(models_page(store, tool, service)?),
         Action::Manual(tool, service) => app.pages.push(Page::form(
-            "手动输入模型 ID",
-            "填写供应商公布的完整 ID，按回车应用。",
+            "Enter model ID",
+            "Enter the full model ID from your provider and press Enter to apply it.",
             Field::Model(tool, service),
             String::new(),
         )),
         Action::Select(tool, service, model) => {
-            ensure!(!model.is_empty(), "请输入模型 ID");
+            ensure!(!model.is_empty(), "Enter a model ID");
             let value = Nyx::new(store)?.selection(&service, &model)?;
             store.select(tool, value)?;
             app.reset_tool(store, tool)?;
-            app.message(format!("已应用模型 {}。", visible(model)), false);
+            app.message(format!("Applied model {}.", visible(model)), false);
         }
         Action::History(tool) => {
             let history = store.settings(tool)?.history;
-            let mut page = Page::new("恢复历史模型", "选择一次历史配置，将它恢复为当前配置。");
+            let mut page = Page::new("Restore a previous model", "Select a saved configuration to use it again.");
             for revision in history {
                 let old = revision.selection;
                 page.item(
                     format!("{}  ·  {}", visible(old.name), visible(old.model)),
                     format!(
-                        "连接实例  {}\n快照  {}",
+                        "Connection instance: {}\nSnapshot: {}",
                         visible(old.id),
                         visible(&revision.snapshot_id)
                     ),
@@ -862,21 +862,21 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 );
             }
             if page.items.is_empty() {
-                page.intro = "暂无可恢复的模型。切换模型后，可在这里恢复此前的选择。".into();
-                page.item("返回工具页", "查看当前工具的配置。", Action::Back);
+                page.intro = "No previous models yet. After switching models, you can restore a selection here.".into();
+                page.item("Back to tool", "View settings for this tool.", Action::Back);
             }
             app.pages.push(page);
         }
         Action::Restore(tool, id) => {
             store.restore(tool, &id)?;
             app.reset_tool(store, tool)?;
-            app.message("已恢复所选模型。", false);
+            app.message("Restored the selected model.", false);
         }
         Action::Launch(tool) => {
             let status = screen.handoff(|| launch::run(store, tool, &[]))?;
             app.reset_tool(store, tool)?;
             app.message(
-                format!("{} 已退出，退出码 {status}。", tool.label()),
+                format!("{} exited with status {status}.", tool.label()),
                 status != 0,
             );
         }
@@ -885,9 +885,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.reset_tool(store, tool)?;
             app.message(
                 if on {
-                    "已开启自动更新。"
+                    "Auto-update enabled."
                 } else {
-                    "已关闭自动更新。"
+                    "Auto-update disabled."
                 },
                 false,
             );
@@ -895,8 +895,8 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::Deployment => {
             let base = Nyx::new(store)?.base;
             app.pages.push(Page::form(
-                "修改部署地址",
-                "输入完整的 NyxID 部署地址。按 Ctrl-U 可清空原地址。",
+                "Change deployment URL",
+                "Enter the full NyxID deployment URL. Press Ctrl-U to clear the field.",
                 Field::Base,
                 base.to_string(),
             ));
@@ -904,7 +904,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::SetBase(value) => {
             nyx::set_base(store, &value)?;
             app.reset_tool(store, Tool::Nyxid)?;
-            app.message("部署地址已保存。", false);
+            app.message("Deployment URL saved.", false);
         }
     }
     Ok(true)
@@ -986,7 +986,7 @@ mod tests {
 
     #[test]
     fn edit_field_accepts_unicode_and_q_as_text() {
-        let mut page = Page::form("部署", "", Field::Base, "旧".into());
+        let mut page = Page::form("Deployment", "", Field::Base, "旧".into());
         page.key(press(KeyCode::Backspace));
         for c in "新q".chars() {
             page.key(press(KeyCode::Char(c)));
@@ -1027,12 +1027,12 @@ mod tests {
     #[test]
     fn device_page_keeps_the_address_and_code_visible_on_a_small_terminal() -> Result<()> {
         let mut page = Page::new(
-            "NyxID 设备授权",
-            "授权网址  https://id.example/device\n设备码    NX-1234\n在浏览器中批准后返回。",
+            "NyxID device authorization",
+            "Sign-in URL: https://id.example/device\nDevice code: NX-1234\nApprove access in your browser, then return here.",
         );
         page.item(
-            "打开授权网页",
-            "使用浏览器访问上方网址。",
+            "Open authorization page",
+            "Open the URL above in your browser.",
             Action::Browse("https://id.example/device".into(), None),
         );
         let app = App {
