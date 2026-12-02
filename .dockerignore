@@ -8,3 +8,5 @@
 !tests/vendor_journey.rs
 !tests/live.sh
 !tests/identity_journey.rs
+!install.sh
+!tests/test_install.py

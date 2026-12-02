@@ -2,9 +2,21 @@
 
 在中文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 用户和 TUI 用户运行同一份 Rust 程序。
 
-## 打开界面
+## 本机安装
 
-**Apple Silicon Mac** 可以下载构建工件 **Nyx-LLM-macOS-arm64.zip**，解压后双击 **Nyx LLM.command**。这个包只需系统终端。二进制在 Linux Docker 中构建并静态校验，使用 ad hoc 签名，尚未经过 Apple 公证或 macOS 实机交互验收。[GitHub 构建与下载](https://github.com/ChronoAIProject/nyx-llm-cli/actions/workflows/nyx-llm-cli.yml?query=branch%3Adev)
+支持 Apple Silicon Mac 和使用 glibc 的 64 位 Linux（x86_64、arm64，Debian 12 构建）。安装到当前用户的目录，使用系统终端即可打开 TUI。
+
+```sh
+curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/download/install.sh | sh
+~/.local/bin/nyx-llm --version
+~/.local/bin/nyx-llm
+```
+
+当 `~/.local/bin` 已在 PATH 中时，可以直接输入 `nyx-llm`。安装版启动时每天检查一次稳定版更新，可运行 `nyx-llm self-update` 立即升级，或设置 `NYX_LLM_NO_UPDATE=1` 关闭自动检查。直接下载的独立二进制可加执行权限后运行。macOS 程序使用 ad hoc 签名，构建时在 Linux Docker 中检查 Mach-O 架构、最低系统版本和签名。[版本和校验文件](https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest)
+
+也可从 Actions 下载 Apple Silicon 的双击启动包，解压后打开 `Nyx LLM.command`。[构建工件](https://github.com/ChronoAIProject/nyx-llm-cli/actions/workflows/nyx-llm-cli.yml?query=branch%3Adev)
+
+## Docker 与首次登录
 
 **Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
@@ -52,3 +64,7 @@ sh scripts/docker-live-test.sh
 第一行用于打开只有项目挂载的开发环境。后两行从 Docker 宿主分别启动普通用户的禁网验收与联网验收。离线场景覆盖真实伪终端选模、CLI 状态、失败恢复、回环适配和生产目录哨兵。联网场景下载安装真实厂商程序，测试端点核对客户端发送的模型、路径和认证信息。
 
 [详细设计与交付顺序](docs/roadmap.md) · [GitHub 里程碑](https://github.com/ChronoAIProject/nyx-llm-cli/milestone/2)
+
+## 发布 CLI
+
+维护者可在 GitHub Actions 的 **CLI in Docker → Run workflow** 选择待发布分支，取得包含三个原生二进制、安装脚本及 SHA256SUMS 的 `nyx-llm-release` 工件。正式发布时，将 `vX.Y.Z` 标签推送到与 Cargo.toml 的 `package.version` 对应的提交。工作流通过 Docker 验收、核对标签和校验文件后创建 GitHub Release。Linux 二进制在对应架构运行，macOS arm64 二进制在 Linux Docker 交叉构建。

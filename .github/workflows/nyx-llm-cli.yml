@@ -1,5 +1,10 @@
 name: CLI in Docker
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -36,3 +41,109 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: cli-macos-arm64
+          path: dist/nyx-llm-macos-arm64
+          if-no-files-found: error
+          retention-days: 2
+
+  linux-binary:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Export and run the release binary
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image=$(docker build --target runtime --quiet .)
+          mkdir -p dist
+          bin="nyx-llm-linux-$ARCH"
+          docker run --rm --entrypoint cat "$image" /usr/local/bin/nyx-llm > "dist/$bin"
+          chmod +x "dist/$bin"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          docker run --rm --network none -v "$PWD/dist:/dist:ro" --entrypoint sh "$image" -ec '
+            test "$("/dist/$1" --version)" = "nyx-llm $2"
+            "/dist/$1" status
+          ' sh "$bin" "$version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cli-linux-${{ matrix.arch }}
+          path: dist/nyx-llm-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 2
+
+  release-files:
+    needs: [docker, live, macos-package, linux-binary]
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: release
+      - name: Verify version and prepare installation files
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME differs from Cargo version $version" >&2
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          cp install.sh release/
+          cd release
+          sha256sum install.sh nyx-llm-linux-arm64 nyx-llm-linux-x86_64 nyx-llm-macos-arm64 > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nyx-llm-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: release-files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: publish-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nyx-llm-release
+          path: release
+      - name: Publish the verified tag and assets
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-files.outputs.tag }}
+          COMMIT: ${{ needs.release-files.outputs.commit }}
+        run: |
+          sha256sum --check SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
+          gh release create "$TAG" --target "$COMMIT" --verify-tag --generate-notes \
+            SHA256SUMS install.sh nyx-llm-linux-arm64 nyx-llm-linux-x86_64 nyx-llm-macos-arm64
