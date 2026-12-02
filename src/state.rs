@@ -57,11 +57,9 @@ pub fn mkdir(p: &Path) -> Result<()> {
 }
 pub fn read<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
     match fs::read(p) {
-        Ok(v) => {
-            Ok(Some(serde_json::from_slice(&v).with_context(|| {
-                format!("Could not read {}", p.display())
-            })?))
-        }
+        Ok(v) => Ok(Some(
+            serde_json::from_slice(&v).with_context(|| format!("Could not read {}", p.display()))?,
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -105,13 +103,11 @@ impl Store {
     pub fn open() -> Result<Self> {
         let root = match env::var_os("NYX_LLM_STATE_DIR") {
             Some(p) => PathBuf::from(p),
-            None => PathBuf::from(env::var_os("HOME").context("HOME is not set")?)
-                .join(".config/nyx-llm-cli"),
+            None => {
+                PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".config/nyx-llm-cli")
+            }
         };
-        ensure!(
-            root.is_absolute(),
-            "The state directory must be an absolute path"
-        );
+        ensure!(root.is_absolute(), "The state directory must be an absolute path");
         let root = root.join("rust-v1");
         mkdir(&root)?;
         Ok(Self(root.canonicalize()?))

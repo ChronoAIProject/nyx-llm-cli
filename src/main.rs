@@ -135,10 +135,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
         Action::Login { no_wait } => {
             let nyx = Nyx::new(&store)?;
             let challenge = nyx.login()?;
-            println!(
-                "Sign-in URL: {}\nDevice code: {}",
-                challenge.url, challenge.code
-            );
+            println!("Sign-in URL: {}\nDevice code: {}", challenge.url, challenge.code);
             io::stdout().flush()?;
             if !no_wait {
                 nyx.resume()?;

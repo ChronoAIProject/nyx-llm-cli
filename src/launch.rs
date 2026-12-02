@@ -256,11 +256,7 @@ impl Relay {
                 key: String::new(),
             },
         };
-        let input = relay
-            .process
-            .stdin
-            .as_mut()
-            .context("Could not initialize the relay")?;
+        let input = relay.process.stdin.as_mut().context("Could not initialize the relay")?;
         let config = Upstream {
             instance: selected.pin_instance.then(|| selected.id.clone()),
             tool: tool.name().into(),
@@ -271,14 +267,8 @@ impl Relay {
         serde_json::to_writer(&mut *input, &config)?;
         input.write_all(b"\n")?;
         let mut line = String::new();
-        BufReader::new(
-            relay
-                .process
-                .stdout
-                .take()
-                .context("Could not read from the relay")?,
-        )
-        .read_line(&mut line)?;
+        BufReader::new(relay.process.stdout.take().context("Could not read from the relay")?)
+            .read_line(&mut line)?;
         relay.client = serde_json::from_str(&line).context("The local relay failed to start")?;
         Ok(relay)
     }
@@ -294,8 +284,7 @@ pub fn serve_relay() -> Result<()> {
     let mut input = io::stdin().lock();
     let mut line = String::new();
     input.read_line(&mut line)?;
-    let upstream: Upstream =
-        serde_json::from_str(&line).context("Missing relay startup parameters")?;
+    let upstream: Upstream = serde_json::from_str(&line).context("Missing relay startup parameters")?;
     let prefix = match upstream.tool.as_str() {
         "claude" => "/v1/",
         "agy" => "/v1beta/",
@@ -303,10 +292,7 @@ pub fn serve_relay() -> Result<()> {
     };
     let endpoint = validate_endpoint(&upstream.base, &upstream.endpoint)?;
     let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
-    let address = server
-        .server_addr()
-        .to_ip()
-        .context("Could not bind a local port")?;
+    let address = server.server_addr().to_ip().context("Could not bind a local port")?;
     let key: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
         .take(43)

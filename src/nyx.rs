@@ -77,10 +77,7 @@ fn env_text(key: &str) -> Result<Option<String>> {
 }
 
 pub fn browser_url(raw: &str) -> Result<Url> {
-    ensure!(
-        !raw.chars().any(char::is_control),
-        "The URL contains control characters"
-    );
+    ensure!(!raw.chars().any(char::is_control), "The URL contains control characters");
     let url = Url::parse(raw).context("Enter an absolute URL")?;
     let local = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -101,10 +98,7 @@ pub fn browser_url(raw: &str) -> Result<Url> {
 
 fn canonical_base(raw: &str) -> Result<String> {
     let url = browser_url(raw)?;
-    ensure!(
-        url.query().is_none(),
-        "Deployment and proxy URLs cannot contain query parameters"
-    );
+    ensure!(url.query().is_none(), "Deployment and proxy URLs cannot contain query parameters");
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
@@ -119,9 +113,7 @@ pub fn http_agent() -> Result<ureq::AgentBuilder> {
     };
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut added = false;
-    for cert in CertificateDer::pem_file_iter(path)
-        .context("Could not read the file specified by NYXID_CA_CERT")?
-    {
+    for cert in CertificateDer::pem_file_iter(path).context("Could not read the file specified by NYXID_CA_CERT")? {
         roots.add(cert.context("NYXID_CA_CERT contains an invalid PEM certificate")?)?;
         added = true;
     }
@@ -250,8 +242,8 @@ impl Nyx {
 
     fn resume_with(&self, once: bool) -> Result<()> {
         let _lock = self.store.lock(Tool::Nyxid)?;
-        let pending: Challenge = read(&self.pending_path())?
-            .context("No device sign-in is pending. Start a new sign-in")?;
+        let pending: Challenge =
+            read(&self.pending_path())?.context("No device sign-in is pending. Start a new sign-in")?;
         let mut args = vec!["login", "resume", &pending.request_id, "--output", "json"];
         if once {
             args.push("--once");
@@ -335,8 +327,8 @@ impl Nyx {
                 == "agent_key",
             "This operation requires an Agent Key authorized for this app"
         );
-        let base = fs::read_to_string(profile.join("base_url"))
-            .context("The NyxID profile is missing its deployment URL")?;
+        let base =
+            fs::read_to_string(profile.join("base_url")).context("The NyxID profile is missing its deployment URL")?;
         ensure!(
             canonical_base(base.trim())? == self.base,
             "The NyxID profile belongs to a different deployment"
@@ -409,10 +401,7 @@ impl Nyx {
             .into_reader()
             .take(RESPONSE_LIMIT + 1)
             .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= RESPONSE_LIMIT,
-            "NyxID response exceeds 4 MiB"
-        );
+        ensure!(bytes.len() as u64 <= RESPONSE_LIMIT, "NyxID response exceeds 4 MiB");
         serde_json::from_slice(&bytes).context("NyxID returned invalid JSON")
     }
 
@@ -507,33 +496,20 @@ fn checked_token(raw: &str) -> Result<String> {
 
 fn login_result(output: &Output) -> Result<Value> {
     if output.status.success() {
-        return serde_json::from_slice(&output.stdout)
-            .context("NyxID returned an invalid JSON sign-in response");
+        return serde_json::from_slice(&output.stdout).context("NyxID returned an invalid JSON sign-in response");
     }
     let payload: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
     let code = payload["error"]["code"].as_str().unwrap_or("unknown");
     let message = match code {
         "login_denied" => "Device authorization was denied. Start a new sign-in",
         "login_expired" => "The device code has expired. Start a new sign-in",
-        "login_already_delivered" => {
-            "Authorization was already delivered. Check your sign-in status or sign in again"
-        }
-        "login_pending" | "login_rate_limited" | "login_resume_busy" => {
-            "Resume the pending authorization request later"
-        }
-        "login_request_not_found" | "login_code_invalid" => {
-            "The authorization request is no longer valid. Start a new sign-in"
-        }
-        "mfa_step_up_required" => {
-            "Complete multifactor authentication on the authorization page, then sign in again"
-        }
-        "login_destination_mismatch" => {
-            "The requested deployment or identity differs from the original authorization"
-        }
+        "login_already_delivered" => "Authorization was already delivered. Check your sign-in status or sign in again",
+        "login_pending" | "login_rate_limited" | "login_resume_busy" => "Resume the pending authorization request later",
+        "login_request_not_found" | "login_code_invalid" => "The authorization request is no longer valid. Start a new sign-in",
+        "mfa_step_up_required" => "Complete multifactor authentication on the authorization page, then sign in again",
+        "login_destination_mismatch" => "The requested deployment or identity differs from the original authorization",
         "login_unsupported" => "This deployment does not support Agent Key device authorization",
-        "login_unavailable" => {
-            "Could not reach NyxID. Check your network and resume the pending request"
-        }
+        "login_unavailable" => "Could not reach NyxID. Check your network and resume the pending request",
         "login_storage_failed" => "Could not save the authorization state. Check the app directory",
         _ => "NyxID authorization command failed",
     };

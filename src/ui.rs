@@ -252,11 +252,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             "Resume the pending sign-in after approving it in your browser.",
             Action::Resume(tool),
         );
-        page.item(
-            "Check sign-in status",
-            "Verify your credentials for this deployment.",
-            Action::Verify,
-        );
+        page.item("Check sign-in status", "Verify your credentials for this deployment.", Action::Verify);
         page.item(
             "Change deployment URL",
             "Enter your self-hosted NyxID URL. Each deployment has its own account settings.",
@@ -298,7 +294,11 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             Action::Install(tool, true),
         );
     }
-    let state = if settings.auto_update { "on" } else { "off" };
+    let state = if settings.auto_update {
+        "on"
+    } else {
+        "off"
+    };
     page.item(
         format!("Managed auto-update  ·  {state}"),
         "Turn scheduled update checks at launch on or off.",
@@ -312,10 +312,7 @@ fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     if let Err(error) = nyx.token() {
         let mut page = Page::new(
             "Sign in to NyxID",
-            format!(
-                "{}. Sign in to select a connection.",
-                visible(error.to_string())
-            ),
+            format!("{}. Sign in to select a connection.", visible(error.to_string())),
         );
         page.item(
             "Device sign-in",
@@ -701,10 +698,7 @@ fn form_feedback(app: &mut App, opened: bool) {
     if opened {
         app.message("Requested the page in your browser.", false);
     } else {
-        app.message(
-            "Could not open the browser. Copy the URL above or select Show QR code.",
-            true,
-        );
+        app.message("Could not open the browser. Copy the URL above or select Show QR code.", true);
     }
 }
 
@@ -723,18 +717,13 @@ fn open_browser(address: &str) -> Result<()> {
         .stderr(Stdio::null())
         .status()
         .context("Could not open the browser. Open the URL above manually")?;
-    ensure!(
-        result.success(),
-        "The browser did not open. Open the URL above manually"
-    );
+    ensure!(result.success(), "The browser did not open. Open the URL above manually");
     Ok(())
 }
 
 fn busy(action: &Action) -> Option<&'static str> {
     match action {
-        Action::Install(..) => {
-            Some("Installing the official tool. The installer will use this terminal…")
-        }
+        Action::Install(..) => Some("Installing the official tool. The installer will use this terminal…"),
         Action::Login(_) => Some("Requesting device authorization…"),
         Action::Resume(_) => Some("Resuming device sign-in. Approve the request in your browser…"),
         Action::Configure(_) => Some("Loading your account and compatible connections…"),
@@ -867,10 +856,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::History(tool) => {
             let history = store.settings(tool)?.history;
-            let mut page = Page::new(
-                "Restore a previous model",
-                "Select a saved configuration to use it again.",
-            );
+            let mut page = Page::new("Restore a previous model", "Select a saved configuration to use it again.");
             for revision in history {
                 let old = revision.selection;
                 page.item(

@@ -100,10 +100,7 @@ impl Store {
             .join("active")
             .canonicalize()
             .with_context(|| format!("Install {} first", t.label()))?;
-        ensure!(
-            build.parent() == Some(root.as_path()),
-            "Invalid tool installation directory"
-        );
+        ensure!(build.parent() == Some(root.as_path()), "Invalid tool installation directory");
         for bin in [".local/bin", "bin", ".cargo/bin"] {
             let path = build.join(bin).join(t.name());
             if let Ok(p) = path.canonicalize()
@@ -179,11 +176,7 @@ impl Store {
             .arg(url)
             .current_dir(home)
             .status()?;
-        ensure!(
-            status.success(),
-            "Failed to download the {} installer ({status})",
-            t.label()
-        );
+        ensure!(status.success(), "Failed to download the {} installer ({status})", t.label());
         io::Write::flush(&mut script)?;
         let status = isolated(shell, home)?
             .arg(script.path())
@@ -192,11 +185,7 @@ impl Store {
             .current_dir(home)
             .stdin(Stdio::null())
             .status()?;
-        ensure!(
-            status.success(),
-            "Failed to install {} ({status})",
-            t.label()
-        );
+        ensure!(status.success(), "Failed to install {} ({status})", t.label());
         drop(script);
         let candidate = [".local/bin", "bin", ".cargo/bin"]
             .iter()

@@ -148,10 +148,7 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, marker)?;
     }
-    assert!(
-        f.call(&[])?
-            .contains("Manage private AI clients with NyxID")
-    );
+    assert!(f.call(&[])?.contains("Manage private AI clients with NyxID"));
     assert!(f.call(&["services", "codex"])?.contains("work"));
     assert!(
         f.call(&["models", "codex", "--service", "work"])?
