@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   setup:
-    name: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name == 'pull_request' && 'check' || 'Push setup') || 'macOS setup' }}
+    name: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name == 'pull_request' && 'Linux setup' || 'Push setup') || 'macOS setup' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
