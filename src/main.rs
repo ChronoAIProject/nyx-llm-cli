@@ -29,7 +29,7 @@ enum Switch {
 enum Action {
     /// Open the full-screen terminal interface
     Tui,
-    /// Show installed tools and their selected models
+    /// Show PATH and managed installation paths and selected models
     Status,
     /// Install a private copy of a tool
     Install { tool: Tool },
@@ -109,17 +109,17 @@ fn execute(action: Option<Action>) -> Result<i32> {
         Action::Status => {
             for t in Tool::ALL {
                 let s = store.settings(t)?;
+                let installations = store.installations(t);
                 println!(
-                    "{}  {}  {}  auto-update {}",
+                    "{}  {}  {}  Managed auto-update {}",
                     t.label(),
-                    if store.binary(t).is_ok() {
-                        "installed"
-                    } else {
-                        "not installed"
-                    },
+                    installations.status(),
                     s.current.map(|r| r.selection.model).unwrap_or_default(),
                     if s.auto_update { "on" } else { "off" }
                 );
+                for location in installations.locations() {
+                    println!("  {location}");
+                }
             }
         }
         Action::Install { tool } => {

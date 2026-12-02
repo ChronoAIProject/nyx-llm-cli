@@ -374,3 +374,62 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
     assert!(terminal.child.wait()?.success());
     Ok(())
 }
+
+#[test]
+fn inherited_path_reports_the_first_executable_and_private_copy_separately() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let f = Fixture::start()?;
+    let root = f.home.path();
+    for directory in ["invalid", "first", "second"] {
+        fs::create_dir(root.join(directory))?;
+    }
+    fn executable(path: &std::path::Path) -> Result<()> {
+        fs::write(path, "#!/bin/sh\n: > should-not-run\n")?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+    executable(&root.join("second/codex"))?;
+    symlink("../second/codex", root.join("first/codex"))?;
+    fs::write(root.join("invalid/codex"), "non-executable")?;
+    fs::create_dir(root.join("first/agy"))?;
+    symlink("missing", root.join("first/claude"))?;
+    executable(&root.join("nyxid"))?;
+    let managed = root.join(".config/nyx-llm-cli/rust-v1/codex/versions");
+    fs::create_dir_all(managed.join("release-test/bin"))?;
+    executable(&managed.join("release-test/bin/codex"))?;
+    symlink("release-test", managed.join("active"))?;
+    let command = |path: &str| {
+        let mut cmd = f.command();
+        cmd.current_dir(root).env("PATH", path);
+        cmd
+    };
+    let output = command("invalid:first::second").arg("status").output()?;
+    assert!(output.status.success());
+    let status = String::from_utf8(output.stdout)?;
+    assert!(
+        status.contains(root.join("first/codex").to_str().unwrap()),
+        "{status}"
+    );
+    assert!(status.contains(managed.join("release-test/bin/codex").to_str().unwrap()));
+    assert!(status.contains(root.join("nyxid").to_str().unwrap()));
+    assert!(
+        !status.contains("second/codex")
+            && !status.contains("first/agy")
+            && !status.contains("first/claude")
+    );
+    let swapped = command("second:first").arg("status").output()?;
+    let swapped = String::from_utf8(swapped.stdout)?;
+    assert!(swapped.contains(root.join("second/codex").to_str().unwrap()));
+    assert!(!swapped.contains("first/codex"));
+    let mut tui = Pty::start(command("first"))?;
+    assert!(status.contains("On PATH and managed"));
+    // The terminal may position the cursor across spaces in an unselected row.
+    tui.expect("managed")?;
+    tui.send(b"\x1b[B\r")?;
+    tui.expect("first/codex")?;
+    tui.send(b"q")?;
+    tui.expect("\x1b[?1049l")?;
+    assert!(tui.child.wait()?.success());
+    assert!(!root.join("should-not-run").exists());
+    Ok(())
+}

@@ -190,11 +190,7 @@ fn home(store: &Store) -> Page {
         "Select a tool and press Enter to install or configure it.",
     );
     for tool in Tool::ALL {
-        let status = if store.binary(tool).is_ok() {
-            "installed"
-        } else {
-            "not installed"
-        };
+        let installations = store.installations(tool);
         let help = match tool {
             Tool::Nyxid => "Manage device sign-in, your account, and the NyxID deployment URL.",
             Tool::Codex => "Install OpenAI Codex, select a model through NyxID, and launch it.",
@@ -202,7 +198,7 @@ fn home(store: &Store) -> Page {
             Tool::Agy => "Install Google Antigravity and launch it with a Google-compatible model.",
         };
         page.item(
-            format!("{}  ·  {status}", tool.label()),
+            format!("{}  ·  {}", tool.label(), installations.status()),
             help,
             Action::Tool(tool),
         );
@@ -212,9 +208,10 @@ fn home(store: &Store) -> Page {
 
 fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     let settings = store.settings(tool)?;
-    let installed = store.binary(tool).is_ok();
+    let installations = store.installations(tool);
+    let installed = installations.managed.is_some();
     let model = settings.current.as_ref().map(|r| &r.selection);
-    let intro = if tool == Tool::Nyxid {
+    let mut intro = if tool == Tool::Nyxid {
         format!("Deployment: {}", visible(Nyx::new(store)?.base.as_str()))
     } else if let Some(selection) = model {
         format!(
@@ -225,11 +222,22 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     } else {
         "Sign in to NyxID in your browser, then select a connection and model.".into()
     };
+    for location in installations.locations() {
+        intro.push('\n');
+        intro.push_str(&location);
+    }
     let mut page = Page::new(tool.label(), intro);
     if !installed {
         page.item(
-            format!("Install {}", tool.label()),
-            "Install the official release in this app's private directory.",
+            format!("Install {} for this app", tool.label()),
+            format!(
+                "Install the official release in {} for use by this app.",
+                store
+                    .dir(tool)
+                    .join("versions")
+                    .to_string_lossy()
+                    .escape_debug()
+            ),
             Action::Install(tool, false),
         );
     }
@@ -292,7 +300,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
         "off"
     };
     page.item(
-        format!("Auto-update  ·  {state}"),
+        format!("Managed auto-update  ·  {state}"),
         "Turn scheduled update checks at launch on or off.",
         Action::Auto(tool, !settings.auto_update),
     );

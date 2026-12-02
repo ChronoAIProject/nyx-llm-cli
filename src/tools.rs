@@ -47,7 +47,53 @@ pub fn isolated(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Result<Com
         .env("XDG_STATE_HOME", home.join(".local/state"));
     Ok(cmd)
 }
+pub struct Installations {
+    pub managed: Option<PathBuf>,
+    on_path: Option<PathBuf>,
+}
+
+impl Installations {
+    pub fn status(&self) -> &'static str {
+        match (&self.on_path, &self.managed) {
+            (Some(_), Some(_)) => "On PATH and managed",
+            (Some(_), None) => "On PATH",
+            (None, Some(_)) => "Managed",
+            (None, None) => "Not installed",
+        }
+    }
+
+    pub fn locations(&self) -> impl Iterator<Item = String> + '_ {
+        [("PATH", &self.on_path), ("Managed", &self.managed)]
+            .into_iter()
+            .filter_map(|(label, path)| {
+                path.as_ref()
+                    .map(|p| format!("{label}  {}", p.to_string_lossy().escape_debug()))
+            })
+    }
+}
+
+fn path_binary(tool: Tool) -> Option<PathBuf> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    env::split_paths(&env::var_os("PATH")?).find_map(|dir| {
+        let path = std::path::absolute(dir.join(tool.name())).ok()?;
+        if !path.is_file() {
+            return None;
+        }
+        let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // POSIX access follows symlinks and checks this user's execute permission.
+        (unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0).then_some(path)
+    })
+}
+
 impl Store {
+    pub fn installations(&self, tool: Tool) -> Installations {
+        Installations {
+            managed: self.binary(tool).ok(),
+            on_path: path_binary(tool),
+        }
+    }
+
     pub fn binary(&self, t: Tool) -> Result<PathBuf> {
         let root = self.dir(t).join("versions");
         let build = root
