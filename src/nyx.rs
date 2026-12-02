@@ -34,6 +34,7 @@ pub struct Service {
     pub name: String,
     pub endpoint: String,
     model_list: bool,
+    pin_instance: bool,
 }
 
 pub struct Nyx {
@@ -335,13 +336,22 @@ impl Nyx {
         self.managed_token()
     }
 
-    fn request(&self, endpoint: &str, payload: Option<Value>) -> Result<Value> {
+    fn request(
+        &self,
+        endpoint: &str,
+        instance: Option<&str>,
+        payload: Option<Value>,
+    ) -> Result<Value> {
         let url = validate_endpoint(&self.base, endpoint)?;
         let agent = http_agent()?.timeout(Duration::from_secs(20)).build();
         let request = agent
             .request(if payload.is_some() { "POST" } else { "GET" }, &url)
             .set("Accept", "application/json")
             .set("Authorization", &format!("Bearer {}", self.token()?));
+        let request = match instance {
+            Some(id) => request.query("_nyxid_via", id),
+            None => request,
+        };
         let response = match payload {
             Some(json) => request.send_json(json),
             None => request.call(),
@@ -373,22 +383,38 @@ impl Nyx {
     pub fn connect(&self, t: Tool) -> Result<String> {
         let response = self.request(
             &format!("{}/api/v1/connect-links", self.base),
+            None,
             Some(json!({"service_slug":t.catalog()?})),
         )?;
         Ok(web_url(field(&response, "connect_url")?)?.into())
     }
 
-    pub fn services(&self, t: Tool) -> Result<Vec<Service>> {
-        t.catalog()?;
-        let body = self.request(&format!("{}/api/v1/keys", self.base), None)?;
-        parse_services(&self.base, t, &body)
+    pub fn services(&self, tool: Tool, all: bool) -> Result<Vec<Service>> {
+        self.connections(tool, all, None)
+    }
+
+    pub fn service(&self, tool: Tool, id: &str) -> Result<Service> {
+        self.connections(tool, true, Some(id))?
+            .into_iter()
+            .next()
+            .context("连接不可用")
+    }
+
+    fn connections(&self, tool: Tool, all: bool, id: Option<&str>) -> Result<Vec<Service>> {
+        tool.catalog()?;
+        let body = self.request(&format!("{}/api/v1/keys", self.base), None, None)?;
+        parse_services(&self.base, tool, &body, all, id)
     }
 
     pub fn models(&self, service: &Service) -> Result<Vec<String>> {
         if !service.model_list {
             return Ok(Vec::new());
         }
-        let body = self.request(&format!("{}/models", service.endpoint), None)?;
+        let body = self.request(
+            &format!("{}/models", service.endpoint),
+            service.pin_instance.then_some(service.id.as_str()),
+            None,
+        )?;
         let rows = body["data"]
             .as_array()
             .or_else(|| body["models"].as_array())
@@ -419,6 +445,7 @@ impl Nyx {
         );
         Ok(Selection {
             id: s.id.clone(),
+            pin_instance: s.pin_instance,
             name: s.name.clone(),
             base: self.base.clone(),
             endpoint: validate_endpoint(&self.base, &s.endpoint)?,
@@ -489,13 +516,23 @@ fn usable(row: &Value) -> bool {
     }
 }
 
-fn parse_services(base: &str, t: Tool, body: &Value) -> Result<Vec<Service>> {
+fn parse_services(
+    base: &str,
+    t: Tool,
+    body: &Value,
+    all: bool,
+    id: Option<&str>,
+) -> Result<Vec<Service>> {
     let rows = body["keys"]
         .as_array()
         .or_else(|| body.as_array())
         .context("NyxID 响应缺少连接列表")?;
     let mut services = Vec::new();
-    for row in rows.iter().filter(|row| usable(row)) {
+    for row in rows.iter().filter(|row| {
+        usable(row)
+            && (row["service_type"].is_null() || row["service_type"] == "http")
+            && id.is_none_or(|id| row["id"] == id)
+    }) {
         let inference = &row["inference"];
         let matches = match t {
             Tool::Codex => inference["wire_protocol"] == "openai_responses",
@@ -503,12 +540,36 @@ fn parse_services(base: &str, t: Tool, body: &Value) -> Result<Vec<Service>> {
             Tool::Agy => row["catalog_service_slug"] == "llm-google-ai",
             Tool::Nyxid => bail!("请选择模型客户端"),
         };
-        if !matches {
+        if !matches && !all {
             continue;
         }
         let id = field(row, "id")?;
-        let raw = field(row, "proxy_url")?.trim_end_matches('/');
-        let endpoint = validate_endpoint(base, raw.strip_suffix("/{path}").unwrap_or(raw))?;
+        // The slug route plus the explicit instance selector is shared by the
+        // official CLI and the server. Use the configured deployment authority.
+        let slug = row["slug"].as_str().filter(|s| !s.is_empty());
+        let endpoint = if let Some(slug) = slug {
+            ensure!(
+                slug.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                "连接 slug 无效"
+            );
+            format!("{base}/api/v1/proxy/s/{slug}")
+        } else {
+            let raw = field(row, "proxy_url")?.trim_end_matches('/');
+            validate_endpoint(base, raw.strip_suffix("/{path}").unwrap_or(raw))?
+        };
+        // Root upstreams expect the vendor API version in each request. A
+        // versioned upstream already supplies it when NyxID joins the paths.
+        let endpoint = match row["endpoint_url"]
+            .as_str()
+            .and_then(|raw| Url::parse(raw).ok())
+        {
+            Some(url) if url.path() == "/" => {
+                let version = if t == Tool::Agy { "v1beta" } else { "v1" };
+                format!("{endpoint}/{version}")
+            }
+            _ => endpoint,
+        };
         let name = ["catalog_service_name", "name", "slug"]
             .iter()
             .find_map(|k| field(row, k).ok())
@@ -524,6 +585,7 @@ fn parse_services(base: &str, t: Tool, body: &Value) -> Result<Vec<Service>> {
             id: id.into(),
             name,
             endpoint,
+            pin_instance: slug.is_some(),
             model_list: inference["model_list"] == true || t == Tool::Agy,
         });
     }
@@ -625,7 +687,7 @@ mod tests {
         second["platform_key_available"] = json!(true);
         second["proxy_url"] = json!("https://nyx.example/api/v1/proxy/personal/{path}");
         rows.push(second);
-        let matches = parse_services(base, Tool::Codex, &json!({"keys":rows}))?;
+        let matches = parse_services(base, Tool::Codex, &json!({"keys":rows}), false, None)?;
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].name, "Work · OpenAI");
         assert_eq!(
@@ -635,7 +697,7 @@ mod tests {
         assert!(matches[0].model_list);
         let mut bad = service;
         bad["proxy_url"] = json!("https://other.example/api/v1/proxy/work/{path}");
-        assert!(parse_services(base, Tool::Codex, &json!([bad])).is_err());
+        assert!(parse_services(base, Tool::Codex, &json!([bad]), false, None).is_err());
         Ok(())
     }
 

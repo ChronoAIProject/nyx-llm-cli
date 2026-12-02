@@ -4,7 +4,7 @@ mod state;
 mod tools;
 mod ui;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nyx::Nyx;
 use state::{Store, Tool};
@@ -51,7 +51,12 @@ enum Action {
     /// 创建供应商连接，打印浏览器授权地址
     Connect { tool: Tool },
     /// 列出协议匹配的连接
-    Services { tool: Tool },
+    Services {
+        tool: Tool,
+        /// 包括由用户显式选择协议的其他连接
+        #[arg(long)]
+        all: bool,
+    },
     /// 查看指定连接提供的模型
     Models {
         tool: Tool,
@@ -141,18 +146,15 @@ fn execute(action: Option<Action>) -> Result<i32> {
             println!("{}", Nyx::new(&store)?.logout()?);
         }
         Action::Connect { tool } => println!("{}", Nyx::new(&store)?.connect(tool)?),
-        Action::Services { tool } => {
-            for s in Nyx::new(&store)?.services(tool)? {
+        Action::Services { tool, all } => {
+            let n = Nyx::new(&store)?;
+            for s in n.services(tool, all)? {
                 println!("{}\t{}\t{}", s.id, s.name, s.endpoint)
             }
         }
         Action::Models { tool, service } => {
             let n = Nyx::new(&store)?;
-            let s = n
-                .services(tool)?
-                .into_iter()
-                .find(|s| s.id == service)
-                .context("连接不可用")?;
+            let s = n.service(tool, &service)?;
             for m in n.models(&s)? {
                 println!("{m}")
             }
@@ -163,11 +165,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
             model,
         } => {
             let n = Nyx::new(&store)?;
-            let s = n
-                .services(tool)?
-                .into_iter()
-                .find(|s| s.id == service)
-                .context("连接不可用")?;
+            let s = n.service(tool, &service)?;
             store.select(tool, n.selection(&s, &model)?)?;
             println!("已选用 {} / {}", s.name, model)
         }

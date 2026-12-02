@@ -110,6 +110,12 @@ fn codex_options(cmd: &mut Command, selected: &Selection, token: &str) {
         cmd.arg("-c")
             .arg(format!("{name}={}", toml::Value::String(value.to_owned())));
     }
+    if selected.pin_instance {
+        cmd.arg("-c").arg(format!(
+            "model_providers.nyxid.query_params._nyxid_via={}",
+            toml::Value::String(selected.id.clone())
+        ));
+    }
     cmd.env("NYXID_TOKEN", token);
 }
 
@@ -212,6 +218,7 @@ fn foreground(command: &mut Command) -> Result<i32> {
 
 #[derive(Serialize, Deserialize)]
 struct Upstream {
+    instance: Option<String>,
     tool: String,
     base: String,
     endpoint: String,
@@ -251,6 +258,7 @@ impl Relay {
         };
         let input = relay.process.stdin.as_mut().context("无法初始化中继")?;
         let config = Upstream {
+            instance: selected.pin_instance.then(|| selected.id.clone()),
             tool: tool.name().into(),
             base: selected.base.clone(),
             endpoint: selected.endpoint.clone(),
@@ -291,6 +299,7 @@ pub fn serve_relay() -> Result<()> {
         .map(char::from)
         .collect();
     let config = Arc::new(Routing {
+        instance: upstream.instance,
         agent: http_agent()?
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(300))
@@ -321,6 +330,7 @@ pub fn serve_relay() -> Result<()> {
 }
 
 struct Routing {
+    instance: Option<String>,
     agent: ureq::Agent,
     endpoint: Url,
     prefix: &'static str,
@@ -378,10 +388,16 @@ impl Routing {
             suffix
         ));
         let params = form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form_urlencoded::parse(query.as_bytes()).filter(|(k, _)| k != "key"))
+            .extend_pairs(
+                form_urlencoded::parse(query.as_bytes())
+                    .filter(|(k, _)| k != "key" && k != "_nyxid_via"),
+            )
             .finish();
         if !params.is_empty() {
             target.set_query(Some(&params));
+        }
+        if let Some(id) = &self.instance {
+            target.query_pairs_mut().append_pair("_nyxid_via", id);
         }
         Ok(target)
     }
@@ -531,6 +547,7 @@ mod tests {
 
     fn routing(base: &str, prefix: &'static str) -> Routing {
         Routing {
+            instance: None,
             agent: http_agent().unwrap().build(),
             endpoint: Url::parse(base).unwrap(),
             prefix,
@@ -541,18 +558,19 @@ mod tests {
 
     #[test]
     fn selected_origin_and_credentials() {
-        let routing = routing("https://nyx.example/api/v1/proxy/team", "/v1beta/");
+        let mut routing = routing("https://nyx.example/api/v1/proxy/s/team", "/v1beta/");
+        routing.instance = Some("chosen".into());
         let request = |path: &str| Request::from(TestRequest::new().with_path(path));
         let model = "/v1beta/models/example:streamGenerateContent";
         assert_eq!(routing.destination(&request(model)), Err(403));
         let target = routing
             .destination(&request(&format!(
-                "{model}?key=session-key&alt=sse&tag=x&tag=y"
+                "{model}?key=session-key&alt=sse&_nyxid_via=other&tag=x&tag=y"
             )))
             .unwrap();
         assert_eq!(
             target.as_str(),
-            "https://nyx.example/api/v1/proxy/team/models/example:streamGenerateContent?alt=sse&tag=x&tag=y"
+            "https://nyx.example/api/v1/proxy/s/team/models/example:streamGenerateContent?alt=sse&tag=x&tag=y&_nyxid_via=chosen"
         );
         for path in [
             "/v1/messages",
@@ -580,10 +598,13 @@ mod tests {
         );
         let header = Header::from_bytes("Authorization", "Bearer session-key").unwrap();
         let request = TestRequest::new()
-            .with_path("/v1/messages")
+            .with_path("/v1/messages?beta=true&_nyxid_via=other")
             .with_header(header)
             .into();
-        assert!(claude.destination(&request).is_ok());
+        assert_eq!(
+            claude.destination(&request).unwrap().as_str(),
+            "https://nyx.example/api/v1/proxy/s/team/messages?beta=true&_nyxid_via=chosen"
+        );
     }
 
     fn local_server() -> Result<(Server, String)> {
@@ -780,6 +801,7 @@ mod tests {
     #[test]
     fn codex_config_round_trips_and_preserves_arguments() -> Result<()> {
         let selected = Selection {
+            pin_instance: true,
             id: "id".into(),
             name: "test".into(),
             base: "https://nyx.example".into(),
@@ -801,6 +823,7 @@ mod tests {
         let value: toml::Table = toml::from_str(&table)?;
         assert_eq!(value["model"].as_str(), Some(selected.model.as_str()));
         let provider = &value["model_providers"]["nyxid"];
+        assert_eq!(provider["query_params"]["_nyxid_via"].as_str(), Some("id"));
         assert_eq!(provider["wire_api"].as_str(), Some("responses"));
         assert_eq!(provider["env_key"].as_str(), Some("NYXID_TOKEN"));
         assert!(!table.contains("private-token"));

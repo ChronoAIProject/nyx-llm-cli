@@ -26,7 +26,6 @@ impl Fixture {
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
         let base = format!("http://{}", server.server_addr());
         let srv = server.clone();
-        let origin = base.clone();
         let worker = thread::spawn(move || {
             for req in srv.incoming_requests() {
                 let auth = req.headers().iter().any(|h| {
@@ -38,9 +37,16 @@ impl Fixture {
                     match req.url() {
                         "/api/v1/keys" => (
                             200,
-                            json!({"keys":[{"id":"work","name":"My Work","connected":true,"is_active":true,"status":"active","credential_binding":"user","proxy_url":format!("{origin}/api/v1/proxy/work/{{path}}"),"inference":{"wire_protocol":"openai_responses","model_list":true}}]}),
+                            json!({"keys":(["work", "personal"].map(|id| json!({
+                                "id":id, "slug":"shared", "name":"My Work", "connected":true,
+                                "credential_binding":"user", "endpoint_url":if id=="personal" {"https://gateway.example/"} else {"https://gateway.example/v1"}, "proxy_url":"https://canonical.example/proxy/{path}",
+                                "inference":{"wire_protocol":"openai_responses","model_list":true}
+                            })))}),
                         ),
-                        "/api/v1/proxy/work/models" => {
+                        "/api/v1/proxy/s/shared/v1/models?_nyxid_via=personal" => {
+                            (200, json!({"data":[{"id":"personal-model"}]}))
+                        }
+                        "/api/v1/proxy/s/shared/models?_nyxid_via=work" => {
                             (200, json!({"data":[{"id":"sample-a"},{"id":"sample-b"}]}))
                         }
                         _ => (404, json!({})),
@@ -128,6 +134,24 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         f.call(&["models", "codex", "--service", "work"])?
             .contains("sample-b")
     );
+    assert!(f.call(&["services", "claude"])?.is_empty());
+    assert!(
+        f.call(&["services", "claude", "--all"])?
+            .contains("personal")
+    );
+    assert_eq!(
+        f.call(&["models", "claude", "--service", "personal"])?
+            .trim(),
+        "personal-model"
+    );
+    f.call(&[
+        "configure",
+        "claude",
+        "--service",
+        "personal",
+        "--model",
+        "personal-model",
+    ])?;
     for model in ["sample-a", "sample-a", "sample-b"] {
         f.call(&["configure", "codex", "--service", "work", "--model", model])?;
     }
