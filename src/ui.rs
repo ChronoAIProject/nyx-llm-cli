@@ -1,6 +1,6 @@
 use crate::{
     launch,
-    nyx::{self, Nyx, Service},
+    nyx::{self, Nyx, Service, Upstream},
     state::{Store, Tool},
 };
 use anyhow::{Context, Result, ensure};
@@ -40,7 +40,9 @@ enum Action {
     Logout,
     Configure(Tool),
     OtherConnections(Tool),
-    Connect(Tool),
+    Providers(Tool),
+    Connect(Tool, Upstream),
+    OpenForm(Tool, String),
     Browse(String, Option<String>),
     Qr(String, Option<String>),
     Models(Tool, Rc<Service>),
@@ -341,7 +343,7 @@ fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     page.item(
         "添加供应商连接",
         "在 NyxID 的连接页面授权供应商。",
-        Action::Connect(tool),
+        Action::Providers(tool),
     );
     Ok(page)
 }
@@ -389,6 +391,7 @@ struct App {
     pages: Vec<Page>,
     feedback: String,
     failed: bool,
+    open_on_host: bool,
 }
 
 impl App {
@@ -397,6 +400,7 @@ impl App {
             pages: vec![home(store)],
             feedback: String::new(),
             failed: false,
+            open_on_host: false,
         }
     }
     fn current(&self) -> &Page {
@@ -641,15 +645,57 @@ impl Drop for Screen {
     }
 }
 
-fn open_browser(address: &str) -> Result<()> {
-    let url = url::Url::parse(address).context("网页地址无效")?;
-    ensure!(
-        matches!(url.scheme(), "http" | "https")
-            && url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none(),
-        "网页地址无效"
+fn open_form(app: &mut App, tool: Tool, url: &str) -> Result<bool> {
+    if let Some(dir) = std::env::var_os("NYX_LLM_BROWSER_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        // The Docker launcher reads the validated URL after the TUI has
+        // restored the terminal. This directory belongs to one container.
+        nyx::browser_url(url)?;
+        std::fs::write(dir.join("tool"), tool.name())?;
+        std::fs::write(dir.join("url"), url)?;
+        app.open_on_host = true;
+        return Ok(false);
+    }
+    form_feedback(app, open_browser(url).is_ok());
+    Ok(true)
+}
+
+fn form_page(tool: Tool, url: &str) -> Page {
+    let mut page = Page::new(
+        "填写供应商凭据",
+        format!(
+            "连接网址  {}\n请在网页保存，然后返回这里读取连接。",
+            visible(url)
+        ),
     );
+    page.item(
+        "已填写，读取连接",
+        "从 NyxID 读取账户当前可用的连接。",
+        Action::Configure(tool),
+    );
+    page.item(
+        "重新打开网页",
+        "打开同一个填写页面。",
+        Action::OpenForm(tool, url.into()),
+    );
+    page.item(
+        "显示二维码",
+        "使用手机扫码填写。",
+        Action::Qr(url.into(), None),
+    );
+    page
+}
+
+fn form_feedback(app: &mut App, opened: bool) {
+    if opened {
+        app.message("已请求打开浏览器。", false);
+    } else {
+        app.message("无法打开浏览器，可复制上方网址或选择「显示二维码」。", true);
+    }
+}
+
+fn open_browser(address: &str) -> Result<()> {
+    let url = nyx::browser_url(address)?;
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -673,7 +719,7 @@ fn busy(action: &Action) -> Option<&'static str> {
         Action::Login(_) => Some("正在获取设备授权请求…"),
         Action::Resume(_) => Some("正在继续设备授权，请先在网页完成批准…"),
         Action::Configure(_) => Some("正在读取账户和兼容的连接…"),
-        Action::Connect(_) => Some("正在准备官方连接页面…"),
+        Action::Connect(..) => Some("正在准备官方连接页面…"),
         Action::Models(..) => Some("正在读取此连接的模型…"),
         Action::Verify | Action::Logout => Some("正在读取账户状态…"),
         Action::Browse(..) => Some("正在打开浏览器…"),
@@ -766,32 +812,26 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.reset_tool(store, tool)?;
             app.pages.push(page);
         }
-        Action::Connect(tool) => {
-            let url = Nyx::new(store)?.connect(tool)?;
+        Action::Providers(tool) => {
             let mut page = Page::new(
                 "添加供应商连接",
-                format!(
-                    "连接网址  {}\n完成网页授权后，返回这里重新读取。",
-                    visible(&url)
-                ),
+                "选择上游后，浏览器会打开 NyxID 安全填写页。",
             );
-            page.item(
-                "打开连接网页",
-                "也可复制上方地址，在浏览器中继续。",
-                Action::Browse(url.clone(), None),
-            );
-            page.item(
-                "重新读取连接",
-                "读取当前部署中与此工具兼容的连接。",
-                Action::Configure(tool),
-            );
-            page.item(
-                "显示二维码",
-                "使用手机扫码打开连接授权页。",
-                Action::Qr(url, None),
-            );
+            for upstream in [Upstream::Aelf, Upstream::Official] {
+                page.item(
+                    upstream.label(),
+                    format!("为 {} 添加连接。", tool.label()),
+                    Action::Connect(tool, upstream),
+                );
+            }
             app.pages.push(page);
         }
+        Action::Connect(tool, upstream) => {
+            let url = Nyx::new(store)?.connect(tool, upstream)?;
+            app.pages.push(form_page(tool, &url));
+            return open_form(app, tool, &url);
+        }
+        Action::OpenForm(tool, url) => return open_form(app, tool, &url),
         Action::Models(tool, service) => app.pages.push(models_page(store, tool, service)?),
         Action::Manual(tool, service) => app.pages.push(Page::form(
             "手动输入模型 ID",
@@ -870,8 +910,26 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
     Ok(true)
 }
 
-pub fn run(store: &Store) -> Result<()> {
+pub fn run(store: &Store) -> Result<i32> {
     let mut app = App::new(store);
+    if let (Some(dir), Some(result)) = (
+        std::env::var_os("NYX_LLM_BROWSER_DIR"),
+        std::env::var("NYX_LLM_BROWSER_RESULT")
+            .ok()
+            .filter(|s| !s.is_empty()),
+    ) {
+        use clap::ValueEnum;
+        let dir = std::path::PathBuf::from(dir);
+        let tool = Tool::from_str(&std::fs::read_to_string(dir.join("tool"))?, false)
+            .map_err(anyhow::Error::msg)?;
+        let url = std::fs::read_to_string(dir.join("url"))?;
+        nyx::browser_url(&url)?;
+        std::fs::remove_file(dir.join("url"))?;
+        std::fs::remove_file(dir.join("tool"))?;
+        app.reset_tool(store, tool)?;
+        app.pages.push(form_page(tool, &url));
+        form_feedback(&mut app, result == "opened");
+    }
     let mut screen = Screen::new()?;
     loop {
         screen.draw(&app)?;
@@ -894,7 +952,8 @@ pub fn run(store: &Store) -> Result<()> {
             }
         }
     }
-    screen.leave()
+    screen.leave()?;
+    Ok(if app.open_on_host { 79 } else { 0 })
 }
 
 #[cfg(test)]
@@ -949,6 +1008,7 @@ mod tests {
             pages: vec![page],
             feedback: String::new(),
             failed: false,
+            open_on_host: false,
         };
         for (w, h, enough_room) in [(80, 32, true), (44, 12, false)] {
             let mut term = Terminal::new(TestBackend::new(w, h))?;
@@ -979,6 +1039,7 @@ mod tests {
             pages: vec![page],
             feedback: String::new(),
             failed: false,
+            open_on_host: false,
         };
         let mut term = Terminal::new(TestBackend::new(44, 12))?;
         term.draw(|frame| render(frame, &app))?;

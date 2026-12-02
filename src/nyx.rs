@@ -21,6 +21,31 @@ const DEFAULT_BASE: &str = "https://nyx-api.chrono-ai.fun";
 const PROFILE: &str = "nyx-llm";
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Upstream {
+    Aelf,
+    Official,
+}
+
+impl Upstream {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aelf => "llm.aelf.dev",
+            Self::Official => "供应商官方端点",
+        }
+    }
+
+    fn connect_payload(self, tool: Tool) -> Result<Value> {
+        let mut body = json!({"service_slug": tool.catalog()?});
+        if let Self::Aelf = self {
+            let version = if tool == Tool::Agy { "v1beta" } else { "v1" };
+            body["endpoint_url"] = json!(format!("https://llm.aelf.dev/{version}"));
+            body["label"] = json!(format!("{} · {}", self.label(), tool.label()));
+        }
+        Ok(body)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Challenge {
     pub url: String,
@@ -51,7 +76,7 @@ fn env_text(key: &str) -> Result<Option<String>> {
     }
 }
 
-fn web_url(raw: &str) -> Result<Url> {
+pub fn browser_url(raw: &str) -> Result<Url> {
     ensure!(!raw.chars().any(char::is_control), "网址含控制字符");
     let url = Url::parse(raw).context("需要绝对网址")?;
     let local = match url.host() {
@@ -72,7 +97,7 @@ fn web_url(raw: &str) -> Result<Url> {
 }
 
 fn canonical_base(raw: &str) -> Result<String> {
-    let url = web_url(raw)?;
+    let url = browser_url(raw)?;
     ensure!(url.query().is_none(), "部署和代理地址不能包含查询参数");
     Ok(url.as_str().trim_end_matches('/').into())
 }
@@ -102,7 +127,7 @@ pub fn http_agent() -> Result<ureq::AgentBuilder> {
 pub fn validate_endpoint(base: &str, endpoint: &str) -> Result<String> {
     let endpoint = canonical_base(endpoint)?;
     ensure!(
-        web_url(base)?.origin() == web_url(&endpoint)?.origin(),
+        browser_url(base)?.origin() == browser_url(&endpoint)?.origin(),
         "连接地址与当前 NyxID 部署不同源"
     );
     Ok(endpoint)
@@ -190,7 +215,7 @@ impl Nyx {
         let response = login_result(&output)?;
         let code = field(&response, "user_code")?;
         let uri = field(&response, "verification_uri_complete")?;
-        let url = web_url(uri)?;
+        let url = browser_url(uri)?;
         ensure!(
             !uri.contains(code)
                 && !url
@@ -380,13 +405,13 @@ impl Nyx {
         serde_json::from_slice(&bytes).context("NyxID 返回了无效 JSON")
     }
 
-    pub fn connect(&self, t: Tool) -> Result<String> {
+    pub fn connect(&self, t: Tool, upstream: Upstream) -> Result<String> {
         let response = self.request(
             &format!("{}/api/v1/connect-links", self.base),
             None,
-            Some(json!({"service_slug":t.catalog()?})),
+            Some(upstream.connect_payload(t)?),
         )?;
-        Ok(web_url(field(&response, "connect_url")?)?.into())
+        Ok(browser_url(field(&response, "connect_url")?)?.into())
     }
 
     pub fn services(&self, tool: Tool, all: bool) -> Result<Vec<Service>> {

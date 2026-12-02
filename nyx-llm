@@ -17,7 +17,44 @@ fi
 image=$(docker build --target runtime --quiet "$project")
 terminal=
 if [ -t 0 ] && [ -t 1 ]; then terminal=-t; fi
-exec docker run --rm -i $terminal --init --cap-drop ALL --security-opt no-new-privileges \
+# Only an interactive TUI needs to hand a browser request to the desktop.
+# A CLI invocation retains its original terminal and exit status.
+if [ -z "$terminal" ] || { [ "$#" -gt 0 ] && [ "$1" != tui ]; }; then
+    exec docker run --rm -i $terminal --init --cap-drop ALL --security-opt no-new-privileges \
+        --mount type=volume,src=nyx-llm-home,dst=/home/tester \
+        --mount type=volume,src=nyx-llm-work,dst=/workspace \
+        --env NYXID_BASE_URL --env NYXID_TOKEN "$image" "$@"
+fi
+
+container=$(docker run -d --rm --init --cap-drop ALL --security-opt no-new-privileges \
     --mount type=volume,src=nyx-llm-home,dst=/home/tester \
     --mount type=volume,src=nyx-llm-work,dst=/workspace \
-    --env NYXID_BASE_URL --env NYXID_TOKEN "$image" "$@"
+    --env NYXID_BASE_URL --env NYXID_TOKEN --entrypoint sleep "$image" infinity)
+trap 'docker rm -f "$container" >/dev/null 2>&1 || :' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+browser_dir=$(docker exec "$container" mktemp -d /tmp/nyx-browser.XXXXXXXX)
+result=
+while :; do
+    status=0
+    docker exec -it --env "NYX_LLM_BROWSER_DIR=$browser_dir" \
+        --env "NYX_LLM_BROWSER_RESULT=$result" "$container" nyx-llm "$@" || status=$?
+    [ "$status" -eq 79 ] || exit "$status"
+    url=$(docker exec "$container" cat "$browser_dir/url") || exit 1
+    result=failed
+    case "$url" in
+        *[[:space:][:cntrl:]]*) continue ;;
+        https://*|http://localhost:*|http://127.0.0.1:*|http://\[::1\]:*) ;;
+        *) continue ;;
+    esac
+    case "$(uname -s)" in
+        Darwin) opener=open ;;
+        Linux) if command -v wslview >/dev/null 2>&1; then opener=wslview; else opener=xdg-open; fi ;;
+        *) continue ;;
+    esac
+    if (unset NYXID_TOKEN; "$opener" "$url") </dev/null >/dev/null 2>&1; then
+        result=opened
+    fi
+done

@@ -27,7 +27,7 @@ impl Fixture {
         let base = format!("http://{}", server.server_addr());
         let srv = server.clone();
         let worker = thread::spawn(move || {
-            for req in srv.incoming_requests() {
+            for mut req in srv.incoming_requests() {
                 let auth = req.headers().iter().any(|h| {
                     h.field.equiv("authorization") && h.value.as_str() == "Bearer test-token"
                 });
@@ -35,6 +35,26 @@ impl Fixture {
                     (401, json!({}))
                 } else {
                     match req.url() {
+                        "/api/v1/connect-links" => {
+                            let request: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                            let slug = request["service_slug"].as_str().unwrap();
+                            let version = if slug == "llm-google-ai" {
+                                "v1beta"
+                            } else {
+                                "v1"
+                            };
+                            if req.method() == &tiny_http::Method::Post
+                                && request["endpoint_url"]
+                                    == format!("https://llm.aelf.dev/{version}")
+                            {
+                                (
+                                    200,
+                                    json!({"connect_url":format!("https://nyx.example/connect/{slug}")}),
+                                )
+                            } else {
+                                (400, json!({}))
+                            }
+                        }
                         "/api/v1/keys" => (
                             200,
                             json!({"keys":(["work", "personal"].map(|id| json!({
@@ -302,5 +322,54 @@ fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
         libc::ICANON | libc::ECHO
     );
     assert!(f.call(&["status"])?.contains("sample-a"));
+    Ok(())
+}
+
+#[test]
+fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -> Result<()> {
+    let fixture = Fixture::start()?;
+    for (tool, slug) in [
+        ("codex", "llm-openai"),
+        ("claude", "llm-anthropic"),
+        ("agy", "llm-google-ai"),
+    ] {
+        assert_eq!(
+            fixture
+                .call(&["connect", tool, "--upstream", "aelf"])?
+                .trim(),
+            format!("https://nyx.example/connect/{slug}")
+        );
+    }
+    let dir = tempfile::tempdir()?;
+    let mut command = fixture.command();
+    command.env("NYX_LLM_BROWSER_DIR", dir.path());
+    let mut terminal = Pty::start(command)?;
+    terminal.expect("NyxID")?;
+    terminal.send(b"\x1b[B\r")?;
+    terminal.expect("安装 Codex")?;
+    terminal.send(b"\x1b[B\r")?;
+    terminal.expect("My Work")?;
+    terminal.send(b"\x1b[F\r")?;
+    terminal.expect("llm.aelf.dev")?;
+    terminal.send(b"\r")?;
+    terminal.expect("\x1b[?1049l")?;
+    assert_eq!(terminal.child.wait()?.code(), Some(79));
+    assert_eq!(fs::read_to_string(dir.path().join("tool"))?, "codex");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("url"))?,
+        "https://nyx.example/connect/llm-openai"
+    );
+    let mut resumed = fixture.command();
+    resumed
+        .env("NYX_LLM_BROWSER_DIR", dir.path())
+        .env("NYX_LLM_BROWSER_RESULT", "failed");
+    let mut terminal = Pty::start(resumed)?;
+    terminal.expect("无法打开浏览器")?;
+    assert!(!dir.path().join("url").exists());
+    terminal.send(b"\r")?;
+    terminal.expect("My Work")?;
+    terminal.send(b"q")?;
+    terminal.expect("\x1b[?1049l")?;
+    assert!(terminal.child.wait()?.success());
     Ok(())
 }
