@@ -10,7 +10,7 @@ if ! docker info >/dev/null 2>&1; then
         fi
         export DOCKER_CONTEXT=colima-nyx-llm
     else
-        echo "请打开 Docker 后再启动 Nyx LLM。" >&2
+        echo "Start Docker before launching Nyx LLM." >&2
         exit 1
     fi
 fi

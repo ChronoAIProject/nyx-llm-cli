@@ -41,7 +41,7 @@ impl Tool {
             Self::Codex => "llm-openai",
             Self::Claude => "llm-anthropic",
             Self::Agy => "llm-google-ai",
-            Self::Nyxid => anyhow::bail!("请选择模型客户端"),
+            Self::Nyxid => anyhow::bail!("Select a model client"),
         })
     }
 }
@@ -58,14 +58,14 @@ pub fn mkdir(p: &Path) -> Result<()> {
 pub fn read<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
     match fs::read(p) {
         Ok(v) => Ok(Some(
-            serde_json::from_slice(&v).with_context(|| format!("无法读取 {}", p.display()))?,
+            serde_json::from_slice(&v).with_context(|| format!("Could not read {}", p.display()))?,
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 pub fn write<T: Serialize>(p: &Path, value: &T) -> Result<()> {
-    let dir = p.parent().context("缺少父目录")?;
+    let dir = p.parent().context("Missing parent directory")?;
     mkdir(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut tmp, value)?;
@@ -104,10 +104,10 @@ impl Store {
         let root = match env::var_os("NYX_LLM_STATE_DIR") {
             Some(p) => PathBuf::from(p),
             None => {
-                PathBuf::from(env::var_os("HOME").context("HOME 缺失")?).join(".config/nyx-llm-cli")
+                PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".config/nyx-llm-cli")
             }
         };
-        ensure!(root.is_absolute(), "状态目录须为绝对路径");
+        ensure!(root.is_absolute(), "The state directory must be an absolute path");
         let root = root.join("rust-v1");
         mkdir(&root)?;
         Ok(Self(root.canonicalize()?))
@@ -177,7 +177,7 @@ impl Store {
             .history
             .iter()
             .position(|r| r.snapshot_id == id)
-            .context("未找到此配置快照")?;
+            .context("Configuration snapshot not found")?;
         let selected = s.history.remove(index);
         if let Some(old) = s.current.replace(selected) {
             s.history.insert(0, old)
