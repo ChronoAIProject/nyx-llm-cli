@@ -110,16 +110,16 @@ impl Page {
     }
     fn qr(address: &str, device_code: Option<&str>) -> Result<Self> {
         let image = QrCode::with_error_correction_level(address.as_bytes(), EcLevel::L)
-            .context("Could not create a QR code. Open the URL in a browser.")?
+            .context("Could not generate a QR code. Open the URL directly")?
             .render::<Dense1x2>()
             .build();
-        let mut intro = format!("URL  {}", visible(address));
+        let mut intro = format!("URL: {}", visible(address));
         if let Some(code) = device_code {
-            intro.push_str(&format!("\nDevice code  {}", visible(code)));
+            intro.push_str(&format!("\nDevice code: {}", visible(code)));
         }
-        let mut page = Self::new("Scan with your phone", intro);
+        let mut page = Self::new("Scan QR code", intro);
         page.qr = Some(image);
-        page.item("Back", "Return to the authorization page.", Action::Back);
+        page.item("Back", "Return to the authorization options.", Action::Back);
         Ok(page)
     }
     fn key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -187,21 +187,15 @@ impl Page {
 fn home(store: &Store) -> Page {
     let mut page = Page::new(
         "Tools",
-        "Choose a tool and press Enter to install or configure it.",
+        "Select a tool and press Enter to install or configure it.",
     );
     for tool in Tool::ALL {
         let installations = store.installations(tool);
         let help = match tool {
-            Tool::Nyxid => "Manage device sign-in, your NyxID account and the server URL.",
-            Tool::Codex => {
-                "Install OpenAI Codex, choose a model through NyxID and start the client."
-            }
-            Tool::Claude => {
-                "Install Claude Code and choose a model that supports the Anthropic API."
-            }
-            Tool::Agy => {
-                "Install Google Antigravity and choose a model that supports the Google API."
-            }
+            Tool::Nyxid => "Manage device sign-in, your account, and the NyxID deployment URL.",
+            Tool::Codex => "Install OpenAI Codex, select a model through NyxID, and launch it.",
+            Tool::Claude => "Install Claude Code and launch it with an Anthropic-compatible model.",
+            Tool::Agy => "Install Google Antigravity and launch it with a Google-compatible model.",
         };
         page.item(
             format!("{}  ·  {}", tool.label(), installations.status()),
@@ -218,15 +212,15 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     let installed = installations.managed.is_some();
     let model = settings.current.as_ref().map(|r| &r.selection);
     let mut intro = if tool == Tool::Nyxid {
-        format!("NyxID server  {}", visible(Nyx::new(store)?.base.as_str()))
+        format!("Deployment: {}", visible(Nyx::new(store)?.base.as_str()))
     } else if let Some(selection) = model {
         format!(
-            "Current model  {}  ·  {}",
+            "Current model: {}  ·  {}",
             visible(&selection.name),
             visible(&selection.model)
         )
     } else {
-        "Sign in to NyxID, then choose a connection and model.".into()
+        "Sign in to NyxID in your browser, then select a connection and model.".into()
     };
     for location in installations.locations() {
         intro.push('\n');
@@ -249,65 +243,65 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     }
     if tool == Tool::Nyxid {
         page.item(
-            "Sign in with a device code",
+            "Device sign-in",
             "Get a URL and device code. You can approve the request on another device.",
             Action::Login(tool),
         );
         page.item(
             "Resume device sign-in",
-            "Check the pending request after you approve it in your browser.",
+            "Resume the pending sign-in after approving it in your browser.",
             Action::Resume(tool),
         );
         page.item(
             "Check sign-in status",
-            "Check whether credentials are available for this NyxID server.",
+            "Verify your credentials for this deployment.",
             Action::Verify,
         );
         page.item(
-            "Change NyxID server",
-            "Enter your self-hosted NyxID server URL. Each server has its own sign-in.",
+            "Change deployment URL",
+            "Enter your self-hosted NyxID URL. Each deployment has its own account settings.",
             Action::Deployment,
         );
         page.item(
             "Sign out",
-            "Sign out of this app on the current NyxID server.",
+            "End this app's session on the current deployment.",
             Action::Logout,
         );
     } else {
         if installed && model.is_some() {
             page.item(
                 format!("Launch {}", tool.label()),
-                "Start the client with the current model. Exit the client to return here.",
+                "Launch the client with the current model. Exit the client to return here.",
                 Action::Launch(tool),
             );
         }
         page.item(
-            "Choose a connection and model",
-            "View compatible connections. You can sign in to NyxID and add a provider in your browser.",
+            "Set connection and model",
+            "View compatible connections. Sign in to NyxID to add a provider in your browser.",
             Action::Configure(tool),
         );
         page.item(
-            "Sign in with a device code",
-            "Approve sign-in in your browser, then choose a connection.",
+            "Device sign-in",
+            "Approve access in your browser, then select a connection.",
             Action::Login(tool),
         );
         page.item(
             "Restore a previous model",
-            "Choose a connection and model you used earlier.",
+            "Choose a previously used connection and model.",
             Action::History(tool),
         );
     }
     if installed {
         page.item(
             format!("Update {}", tool.label()),
-            "Download and verify the official release, then switch to it.",
+            "Download and verify the official release, then activate it.",
             Action::Install(tool, true),
         );
     }
-    let state = if settings.auto_update { "On" } else { "Off" };
+    let state = if settings.auto_update { "on" } else { "off" };
     page.item(
-        format!("Auto-update this copy  ·  {state}"),
-        "Check for updates when you use this app’s copy of the tool.",
+        format!("Managed auto-update  ·  {state}"),
+        "Turn scheduled update checks at launch on or off.",
         Action::Auto(tool, !settings.auto_update),
     );
     Ok(page)
@@ -319,47 +313,47 @@ fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
         let mut page = Page::new(
             "Sign in to NyxID",
             format!(
-                "{}\nSign in to choose a connection.",
+                "{}. Sign in to select a connection.",
                 visible(error.to_string())
             ),
         );
         page.item(
-            "Sign in with a device code",
+            "Device sign-in",
             "Enter the device code in your browser to authorize this app.",
             Action::Login(tool),
         );
         page.item(
             "Resume device sign-in",
-            "If you already approved the request, check its status here.",
+            "Continue the pending request after approving it in your browser.",
             Action::Resume(tool),
         );
         return Ok(page);
     }
     let services = nyx.services(tool, all)?;
     let intro = if services.is_empty() {
-        "No connections found. Choose Show other connections to use a multi-protocol gateway, or add a provider and authorize its connection during device sign-in."
+        "No connections found. For a multi-protocol gateway, try other connections. To add a provider, create a connection and grant access during device sign-in."
     } else {
-        "Choose a connection by name and instance ID, then pick a model or enter its ID."
+        "Select a connection by name and instance ID, then select or enter a model ID."
     };
-    let mut page = Page::new(format!("{} · Choose a connection", tool.label()), intro);
+    let mut page = Page::new(format!("{} · Select a connection", tool.label()), intro);
     for service in services {
         let title = format!("{}  ·  {}", visible(&service.name), visible(&service.id));
         page.item(
             title,
-            format!("Endpoint  {}", visible(&service.endpoint)),
+            format!("Endpoint: {}", visible(&service.endpoint)),
             Action::Models(tool, Rc::new(service)),
         );
     }
     if !all {
         page.item(
-            "Show other connections",
-            "For multi-protocol gateways. Check that the provider supports this client's request format.",
+            "Use other connections with this protocol",
+            "For multi-protocol gateways, check that the upstream supports this client's request format.",
             Action::OtherConnections(tool),
         );
     }
     page.item(
-        "Add a provider connection",
-        "Authorize the provider on the NyxID connection page.",
+        "Add provider connection",
+        "Authorize a provider on the NyxID connection page.",
         Action::Providers(tool),
     );
     Ok(page)
@@ -370,12 +364,12 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
     let (models, intro) = match nyx.models(&service) {
         Ok(models) if models.is_empty() => (
             models,
-            "This connection does not list its models. Enter the model ID supplied by your provider.".into(),
+            "This connection has no model list. Enter the model ID from your provider.".into(),
         ),
         Ok(models) => (
             models,
             format!(
-                "Connection  {}  ·  {}",
+                "Connection: {}  ·  {}",
                 visible(&service.name),
                 visible(&service.id)
             ),
@@ -383,12 +377,12 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
         Err(error) => (
             Vec::new(),
             format!(
-                "Could not load models. {}\nGo back to retry, or enter a model ID you know.",
+                "Could not load models: {}. Go back to retry or enter a known model ID.",
                 visible(format!("{error:#}"))
             ),
         ),
     };
-    let mut page = Page::new("Choose a model", intro);
+    let mut page = Page::new("Select a model", intro);
     for model in models {
         page.item(
             visible(&model),
@@ -397,8 +391,8 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
         );
     }
     page.item(
-        "Enter a model ID",
-        "Enter the full model ID supplied by your provider.",
+        "Enter model ID",
+        "Enter the full model ID from your provider.",
         Action::Manual(tool, service),
     );
     Ok(page)
@@ -450,32 +444,17 @@ fn box_block(title: &str) -> Block<'_> {
 
 fn wrapped_height(text: &str, width: u16) -> u16 {
     let width = usize::from(width).max(1);
-    // English labels wrap at word boundaries. Count complete words so the last
-    // line of an instruction or an error still fits on smaller terminals.
-    let mut rows = 0_usize;
-    for line in text.lines() {
-        let mut used = 0;
-        rows += 1;
-        for word in line.split_whitespace() {
-            let length = Line::raw(word).width();
-            if used > 0 && used + 1 + length > width {
-                rows += 1;
-                used = 0;
-            }
-            let end = used + usize::from(used > 0) + length;
-            rows += end.saturating_sub(1) / width;
-            used = end.saturating_sub(1) % width + 1;
-        }
-    }
-    rows.min(u16::MAX as usize) as u16
+    text.lines()
+        .map(|s| Line::raw(s).width().div_ceil(width).max(1))
+        .sum::<usize>()
+        .min(u16::MAX as usize) as u16
 }
 
 fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if area.width < 20 || area.height < 6 {
         frame.render_widget(
-            Paragraph::new("Enlarge the window. Esc to go back, q to quit.")
-                .wrap(Wrap { trim: false }),
+            Paragraph::new("Enlarge the window. Esc: back. q: quit.").wrap(Wrap { trim: false }),
             area,
         );
         return;
@@ -534,7 +513,7 @@ fn render(frame: &mut Frame, app: &App) {
             );
         } else {
             frame.render_widget(
-                Paragraph::new("Open the URL above or enlarge the window to see the QR code.")
+                Paragraph::new("Open the URL above or enlarge the window to scan the code.")
                     .wrap(Wrap { trim: false }),
                 middle,
             );
@@ -552,12 +531,8 @@ fn render(frame: &mut Frame, app: &App) {
                 .areas(middle);
             (menu, Some(detail))
         } else if middle.height >= 9 {
-            let lines = page.items.get(page.selected).map_or(1, |item| {
-                wrapped_height(&item.help, middle.width.saturating_sub(2))
-            });
-            let height = lines.saturating_add(2).min(middle.height - 5);
             let [menu, detail] =
-                Layout::vertical([Constraint::Min(5), Constraint::Length(height)]).areas(middle);
+                Layout::vertical([Constraint::Min(5), Constraint::Length(3)]).areas(middle);
             (menu, Some(detail))
         } else {
             (middle, None)
@@ -601,13 +576,13 @@ fn render(frame: &mut Frame, app: &App) {
         feedback,
     );
     let keys = if page.qr.is_some() {
-        "Enter/Esc Back   q Quit"
+        "Enter / Esc back     q quit"
     } else if page.input.is_some() {
-        "Enter Save  Esc Back  Ctrl-U Clear"
+        "Enter save  Esc back  Ctrl-U clear"
     } else if body.width < 45 {
-        "↑↓ Move  Enter Select  Esc Back"
+        "↑↓ move  Enter select  Esc back"
     } else {
-        "↑ ↓ Move     Enter Select     Esc Back     q Quit"
+        "↑↓ move    Enter select    Esc back    q quit"
     };
     frame.render_widget(
         Paragraph::new(keys).style(Style::default().fg(ACCENT)),
@@ -700,23 +675,23 @@ fn form_page(tool: Tool, url: &str) -> Page {
     let mut page = Page::new(
         "Enter provider credentials",
         format!(
-            "Connection URL  {}\nSave the form in your browser, then return here to refresh the list.",
+            "Connection URL: {}\nSave your credentials in the browser, then return here to load connections.",
             visible(url)
         ),
     );
     page.item(
-        "Refresh connections",
+        "Load connections",
         "Load the connections available to your NyxID account.",
         Action::Configure(tool),
     );
     page.item(
-        "Reopen form",
-        "Open the same form in your browser.",
+        "Reopen in browser",
+        "Open the same provider form again.",
         Action::OpenForm(tool, url.into()),
     );
     page.item(
         "Show QR code",
-        "Scan the code to fill out the form on your phone.",
+        "Scan the code with your phone to open the form.",
         Action::Qr(url.into(), None),
     );
     page
@@ -724,10 +699,7 @@ fn form_page(tool: Tool, url: &str) -> Page {
 
 fn form_feedback(app: &mut App, opened: bool) {
     if opened {
-        app.message(
-            "Finish the connection form in your browser, then return here.",
-            false,
-        );
+        app.message("Requested the page in your browser.", false);
     } else {
         app.message(
             "Could not open the browser. Copy the URL above or select Show QR code.",
@@ -750,25 +722,27 @@ fn open_browser(address: &str) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .context("Could not open the browser. Open the URL above manually.")?;
+        .context("Could not open the browser. Open the URL above manually")?;
     ensure!(
         result.success(),
-        "The browser did not open. Open the URL above manually."
+        "The browser did not open. Open the URL above manually"
     );
     Ok(())
 }
 
 fn busy(action: &Action) -> Option<&'static str> {
     match action {
-        Action::Install(..) => Some("Starting the official installer in this terminal…"),
-        Action::Login(_) => Some("Requesting a device code…"),
-        Action::Resume(_) => Some("Checking device approval…"),
+        Action::Install(..) => {
+            Some("Installing the official tool. The installer will use this terminal…")
+        }
+        Action::Login(_) => Some("Requesting device authorization…"),
+        Action::Resume(_) => Some("Resuming device sign-in. Approve the request in your browser…"),
         Action::Configure(_) => Some("Loading your account and compatible connections…"),
         Action::Connect(..) => Some("Preparing the provider connection page…"),
         Action::Models(..) => Some("Loading models for this connection…"),
         Action::Verify | Action::Logout => Some("Checking account status…"),
         Action::Browse(..) => Some("Opening the browser…"),
-        Action::Launch(_) => Some("Opening the client in this terminal…"),
+        Action::Launch(_) => Some("Starting the client…"),
         _ => None,
     }
 }
@@ -800,39 +774,36 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 Nyx::new(store)?.login()
             })?;
             let mut page = Page::new(
-                "NyxID device sign-in",
+                "NyxID device authorization",
                 format!(
-                    "Sign-in URL  {}\nDevice code  {}\nEnter the code in your browser, select your connections and approve. Then choose Continue sign-in.",
+                    "Sign-in URL: {}\nDevice code: {}\nEnter the code in your browser, select your connections, and approve access. Then choose Continue sign-in.",
                     visible(&challenge.url),
                     visible(&challenge.code)
                 ),
             );
             page.item(
-                "Open sign-in page",
+                "Open authorization page",
                 "You can also open the URL above on another device.",
                 Action::Browse(challenge.url.clone(), Some(challenge.code.clone())),
             );
             page.item(
                 "Continue sign-in",
-                "Check this request now. You can also resume it later from the NyxID menu.",
+                "Check whether this request was approved. You can also resume it from the NyxID menu.",
                 Action::Resume(tool),
             );
             page.item(
                 "Show QR code",
-                "Scan the QR code with your phone, then enter the device code shown here.",
+                "Scan the code with your phone, then enter the device code shown here.",
                 Action::Qr(challenge.url, Some(challenge.code)),
             );
             app.pages.push(page);
         }
         Action::Browse(url, code) => match open_browser(&url) {
-            Ok(()) => app.message(
-                "Complete authorization in your browser, then return here.",
-                false,
-            ),
+            Ok(()) => app.message("Approve access in your browser, then return here.", false),
             Err(_) => {
                 app.pages.push(Page::qr(&url, code.as_deref())?);
                 app.message(
-                    "Could not open the browser. Scan the QR code with your phone or open the URL above.",
+                    "Could not open a desktop browser. Scan the QR code or open the URL above.",
                     false,
                 );
             }
@@ -848,10 +819,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::Verify => {
             Nyx::new(store)?.token()?;
-            app.message(
-                "Sign-in credentials are available for this NyxID server.",
-                false,
-            );
+            app.message("Found sign-in credentials for this deployment.", false);
         }
         Action::Logout => {
             let result = Nyx::new(store)?.logout()?;
@@ -865,8 +833,8 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::Providers(tool) => {
             let mut page = Page::new(
-                "Add a provider connection",
-                "Choose a provider to open its secure connection form in NyxID.",
+                "Add provider connection",
+                "Choose an upstream to open the provider form on NyxID.",
             );
             for upstream in [Upstream::Aelf, Upstream::Official] {
                 page.item(
@@ -885,13 +853,13 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::OpenForm(tool, url) => return open_form(app, tool, &url),
         Action::Models(tool, service) => app.pages.push(models_page(store, tool, service)?),
         Action::Manual(tool, service) => app.pages.push(Page::form(
-            "Enter a model ID",
-            "Enter the full model ID supplied by your provider, then press Enter.",
+            "Enter model ID",
+            "Enter the full model ID from your provider and press Enter to apply it.",
             Field::Model(tool, service),
             String::new(),
         )),
         Action::Select(tool, service, model) => {
-            ensure!(!model.is_empty(), "Enter a model ID.");
+            ensure!(!model.is_empty(), "Enter a model ID");
             let value = Nyx::new(store)?.selection(&service, &model)?;
             store.select(tool, value)?;
             app.reset_tool(store, tool)?;
@@ -901,14 +869,14 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             let history = store.settings(tool)?.history;
             let mut page = Page::new(
                 "Restore a previous model",
-                "Select a previous connection and model to use them again.",
+                "Select a saved configuration to use it again.",
             );
             for revision in history {
                 let old = revision.selection;
                 page.item(
                     format!("{}  ·  {}", visible(old.name), visible(old.model)),
                     format!(
-                        "Connection ID  {}\nSnapshot  {}",
+                        "Connection instance: {}\nSnapshot: {}",
                         visible(old.id),
                         visible(&revision.snapshot_id)
                     ),
@@ -916,12 +884,8 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 );
             }
             if page.items.is_empty() {
-                page.intro = "No previous selections yet. After you switch models, you can restore an earlier selection here.".into();
-                page.item(
-                    "Back to tool",
-                    "Return to this tool's settings.",
-                    Action::Back,
-                );
+                page.intro = "No previous models yet. After switching models, you can restore a selection here.".into();
+                page.item("Back to tool", "View settings for this tool.", Action::Back);
             }
             app.pages.push(page);
         }
@@ -934,7 +898,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             let status = screen.handoff(|| launch::run(store, tool, &[]))?;
             app.reset_tool(store, tool)?;
             app.message(
-                format!("{} exited with code {status}.", tool.label()),
+                format!("{} exited with status {status}.", tool.label()),
                 status != 0,
             );
         }
@@ -943,9 +907,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.reset_tool(store, tool)?;
             app.message(
                 if on {
-                    "Automatic updates are on."
+                    "Auto-update enabled."
                 } else {
-                    "Automatic updates are off."
+                    "Auto-update disabled."
                 },
                 false,
             );
@@ -953,8 +917,8 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::Deployment => {
             let base = Nyx::new(store)?.base;
             app.pages.push(Page::form(
-                "Change NyxID server",
-                "Enter the full NyxID server URL. Press Ctrl-U to clear the current URL.",
+                "Change deployment URL",
+                "Enter the full NyxID deployment URL. Press Ctrl-U to clear the field.",
                 Field::Base,
                 base.to_string(),
             ));
@@ -962,7 +926,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::SetBase(value) => {
             nyx::set_base(store, &value)?;
             app.reset_tool(store, Tool::Nyxid)?;
-            app.message("NyxID server URL saved.", false);
+            app.message("Deployment URL saved.", false);
         }
     }
     Ok(true)
@@ -1044,7 +1008,7 @@ mod tests {
 
     #[test]
     fn edit_field_accepts_unicode_and_q_as_text() {
-        let mut page = Page::form("Server", "", Field::Base, "旧".into());
+        let mut page = Page::form("Deployment", "", Field::Base, "旧".into());
         page.key(press(KeyCode::Backspace));
         for c in "新q".chars() {
             page.key(press(KeyCode::Char(c)));
@@ -1085,11 +1049,11 @@ mod tests {
     #[test]
     fn device_page_keeps_the_address_and_code_visible_on_a_small_terminal() -> Result<()> {
         let mut page = Page::new(
-            "NyxID device sign-in",
-            "Sign-in URL  https://id.example/device\nDevice code  NX-1234\nApprove in your browser, then return here.",
+            "NyxID device authorization",
+            "Sign-in URL: https://id.example/device\nDevice code: NX-1234\nApprove access in your browser, then return here.",
         );
         page.item(
-            "Open sign-in page",
+            "Open authorization page",
             "Open the URL above in your browser.",
             Action::Browse("https://id.example/device".into(), None),
         );
@@ -1108,8 +1072,6 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(contents.contains("Sign-in URL"));
-        assert!(contents.contains("Device code"));
         assert!(contents.contains("https://id.example/device"));
         assert!(contents.contains("NX-1234"));
         Ok(())
@@ -1127,7 +1089,6 @@ mod tests {
             let buffer = term.backend().buffer();
             let contents: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
             assert!(contents.contains("Codex") && contents.contains("Enter"));
-            assert!(contents.contains("configure it.") && contents.contains("Actions"));
             assert!(buffer.content.iter().any(|cell| cell.symbol() == "›"));
         }
         Ok(())

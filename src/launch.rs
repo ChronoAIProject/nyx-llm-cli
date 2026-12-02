@@ -43,7 +43,7 @@ pub fn run(store: &Store, tool: Tool, args: &[String]) -> Result<i32> {
     let nyx = Nyx::new(store)?;
     ensure!(
         selected.base == nyx.base,
-        "This connection belongs to a different NyxID deployment. Select a connection again"
+        "Select a connection for the current NyxID deployment"
     );
     selected.endpoint = validate_endpoint(&nyx.base, &selected.endpoint)?;
     let token = nyx.token()?;
@@ -295,7 +295,7 @@ pub fn serve_relay() -> Result<()> {
     let mut line = String::new();
     input.read_line(&mut line)?;
     let upstream: Upstream =
-        serde_json::from_str(&line).context("Invalid or missing relay startup settings")?;
+        serde_json::from_str(&line).context("Missing relay startup parameters")?;
     let prefix = match upstream.tool.as_str() {
         "claude" => "/v1/",
         "agy" => "/v1beta/",

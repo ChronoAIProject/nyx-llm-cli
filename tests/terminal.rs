@@ -148,7 +148,10 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, marker)?;
     }
-    assert!(f.call(&[])?.contains("Usage:"));
+    assert!(
+        f.call(&[])?
+            .contains("Manage private AI clients with NyxID")
+    );
     assert!(f.call(&["services", "codex"])?.contains("work"));
     assert!(
         f.call(&["models", "codex", "--service", "work"])?
@@ -190,7 +193,8 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
             "bad",
         ])
         .output()?;
-    assert!(!bad.status.success());
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8(bad.stderr)?.contains("Connection unavailable"));
     assert!(f.call(&["status"])?.contains("sample-a"));
     for marker in markers {
         assert_eq!(fs::read(f.home.path().join(marker))?, marker.as_bytes());
@@ -272,12 +276,12 @@ impl Pty {
             };
             ensure!(
                 remaining > 0 && unsafe { libc::poll(&mut p, 1, remaining) } > 0,
-                "Timed out waiting for {text:?}. Terminal output was {}",
+                "未看到 {text:?}，终端输出 {}",
                 String::from_utf8_lossy(&bytes)
             );
             let mut buf = [0u8; 8192];
             let n = self.master.read(&mut buf)?;
-            ensure!(n != 0, "The terminal closed");
+            ensure!(n != 0, "终端已关闭");
             bytes.extend_from_slice(&buf[..n]);
         }
         Ok(())
@@ -301,20 +305,20 @@ fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
     let mut p = Pty::start(f.command())?;
     p.expect("NyxID")?;
     p.send(b"\x1b[B\r")?;
-    p.expect("Install Codex for this app")?;
+    p.expect("Install Codex")?;
     p.send(b"\x1b[B\r")?;
     p.expect("My Work")?;
     p.send(b"\r")?;
     p.expect("sample-a")?;
     p.send(b"\r")?;
-    p.expect("Applied model sample-a.")?;
+    p.expect("Applied model")?;
     p.send(b"q")?;
     p.expect("\x1b[?1049l")?;
-    ensure!(p.child.wait()?.success(), "The TUI exited unsuccessfully");
+    ensure!(p.child.wait()?.success(), "TUI 退出失败");
     let mut mode = std::mem::MaybeUninit::uninit();
     ensure!(
         unsafe { libc::tcgetattr(p.slave.as_raw_fd(), mode.as_mut_ptr()) } == 0,
-        "Could not read terminal settings"
+        "无法读取终端状态"
     );
     let flags = unsafe { mode.assume_init() }.c_lflag;
     assert_eq!(
@@ -346,7 +350,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
     let mut terminal = Pty::start(command)?;
     terminal.expect("NyxID")?;
     terminal.send(b"\x1b[B\r")?;
-    terminal.expect("Install Codex for this app")?;
+    terminal.expect("Install Codex")?;
     terminal.send(b"\x1b[B\r")?;
     terminal.expect("My Work")?;
     terminal.send(b"\x1b[F\r")?;

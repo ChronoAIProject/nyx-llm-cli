@@ -14,7 +14,7 @@ use std::io::{self, IsTerminal, Write};
 #[command(
     name = "nyx-llm",
     version,
-    about = "Manage AI clients with NyxID. Run without arguments to open the terminal interface."
+    about = "Manage private AI clients with NyxID. Run without arguments to open the terminal interface."
 )]
 struct App {
     #[command(subcommand)]
@@ -29,24 +29,24 @@ enum Switch {
 enum Action {
     /// Open the full-screen terminal interface
     Tui,
-    /// Show executable paths, managed installations and selected models
+    /// Show PATH and managed installation paths and selected models
     Status,
-    /// Install an application-managed copy
+    /// Install a private copy of a tool
     Install { tool: Tool },
-    /// Update the application-managed copy
+    /// Download and activate a new private version of a tool
     Update { tool: Tool },
-    /// Set automatic updates for a managed tool
+    /// Turn update checks before launch on or off
     AutoUpdate { tool: Tool, setting: Switch },
     /// Set the NyxID deployment URL
     Instance { url: String },
-    /// Start device login in a browser
+    /// Sign in by approving a device code in your browser
     Login {
         #[arg(long)]
         no_wait: bool,
     },
-    /// Resume a pending device authorization
+    /// Resume a pending device sign-in
     Resume,
-    /// Sign out of the application's NyxID session
+    /// Sign out of this app's NyxID session
     Logout,
     /// Create a provider connection and print its authorization URL
     Connect {
@@ -54,20 +54,20 @@ enum Action {
         #[arg(long, value_enum, default_value = "official")]
         upstream: Upstream,
     },
-    /// List connections matching the client protocol
+    /// List connections compatible with the client protocol
     Services {
         tool: Tool,
-        /// Include other connections for explicit protocol selection
+        /// Include other connections that can be used with an explicitly selected protocol
         #[arg(long)]
         all: bool,
     },
-    /// List models available through the selected connection
+    /// List models available on a connection
     Models {
         tool: Tool,
         #[arg(long)]
         service: String,
     },
-    /// Save a connection and model for this client
+    /// Save the connection and model for a client
     Configure {
         tool: Tool,
         #[arg(long)]
@@ -83,7 +83,7 @@ enum Action {
     },
     /// Restore a saved configuration
     Restore { tool: Tool, snapshot: String },
-    /// Launch the vendor client with the remaining arguments
+    /// Launch the vendor client and pass through the remaining arguments
     Run {
         tool: Tool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -136,7 +136,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
             let nyx = Nyx::new(&store)?;
             let challenge = nyx.login()?;
             println!(
-                "Sign-in URL  {}\nDevice code  {}",
+                "Sign-in URL: {}\nDevice code: {}",
                 challenge.url, challenge.code
             );
             io::stdout().flush()?;

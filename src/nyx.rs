@@ -72,14 +72,14 @@ fn env_text(key: &str) -> Result<Option<String>> {
     match env::var(key) {
         Ok(s) => Ok(Some(s)),
         Err(env::VarError::NotPresent) => Ok(None),
-        Err(env::VarError::NotUnicode(_)) => bail!("{key} must contain UTF-8 text"),
+        Err(env::VarError::NotUnicode(_)) => bail!("{key} must contain valid UTF-8 text"),
     }
 }
 
 pub fn browser_url(raw: &str) -> Result<Url> {
     ensure!(
         !raw.chars().any(char::is_control),
-        "The URL contains a control character"
+        "The URL contains control characters"
     );
     let url = Url::parse(raw).context("Enter an absolute URL")?;
     let local = match url.host() {
@@ -90,11 +90,11 @@ pub fn browser_url(raw: &str) -> Result<Url> {
     };
     ensure!(
         url.has_host() && (url.scheme() == "https" || (url.scheme() == "http" && local)),
-        "NyxID URLs require HTTPS. Loopback addresses also support HTTP"
+        "NyxID URLs require HTTPS except on loopback addresses, where HTTP is allowed"
     );
     ensure!(
         url.username().is_empty() && url.password().is_none() && url.fragment().is_none(),
-        "Remove the username, password or fragment from the URL"
+        "URLs cannot contain a username, password, or fragment"
     );
     Ok(url)
 }
@@ -103,7 +103,7 @@ fn canonical_base(raw: &str) -> Result<String> {
     let url = browser_url(raw)?;
     ensure!(
         url.query().is_none(),
-        "Remove query parameters from the deployment or proxy URL"
+        "Deployment and proxy URLs cannot contain query parameters"
     );
     Ok(url.as_str().trim_end_matches('/').into())
 }
@@ -136,7 +136,7 @@ pub fn validate_endpoint(base: &str, endpoint: &str) -> Result<String> {
     let endpoint = canonical_base(endpoint)?;
     ensure!(
         browser_url(base)?.origin() == browser_url(&endpoint)?.origin(),
-        "The connection URL and the current NyxID deployment must share the same origin"
+        "The connection URL must have the same origin as the current NyxID deployment"
     );
     Ok(endpoint)
 }
@@ -146,7 +146,7 @@ pub fn set_base(store: &Store, raw: &str) -> Result<()> {
     if let Some(override_base) = env_text("NYXID_BASE_URL")? {
         ensure!(
             canonical_base(&override_base)? == base,
-            "NYXID_BASE_URL sets the deployment for this process. Update the environment variable first"
+            "Change NYXID_BASE_URL to select a different deployment for this process"
         );
     }
     let _lock = store.lock(Tool::Nyxid)?;
@@ -197,7 +197,7 @@ impl Nyx {
             .env("NYXID_SKIP_SKILL_SELF_HEAL", "1")
             .stdin(Stdio::null())
             .output()
-            .context("Could not run the app's private NyxID client")
+            .context("Could not run the private NyxID client")
     }
 
     pub fn login(&self) -> Result<Challenge> {
@@ -229,7 +229,7 @@ impl Nyx {
                 && !url
                     .query_pairs()
                     .any(|(k, _)| matches!(k.as_ref(), "code" | "user_code" | "device_code")),
-            "The approval URL and device code must be separate"
+            "The authorization URL must be separate from the device code"
         );
         let challenge = Challenge {
             url: url.into(),
@@ -251,7 +251,7 @@ impl Nyx {
     fn resume_with(&self, once: bool) -> Result<()> {
         let _lock = self.store.lock(Tool::Nyxid)?;
         let pending: Challenge = read(&self.pending_path())?
-            .context("No login request is pending. Start a new login")?;
+            .context("No device sign-in is pending. Start a new sign-in")?;
         let mut args = vec!["login", "resume", &pending.request_id, "--output", "json"];
         if once {
             args.push("--once");
@@ -283,7 +283,7 @@ impl Nyx {
             body["status"] == "authenticated"
                 && body["auth"]["auth_kind"] == "agent_key"
                 && body["profile"] == PROFILE,
-            "NyxID did not confirm Agent Key authorization for this app"
+            "NyxID did not confirm the Agent Key grant for this app"
         );
         self.managed_token()?;
         remove_file(&self.pending_path())
@@ -300,7 +300,7 @@ impl Nyx {
         // Upstream reports confirmed revocation separately from local-only sign-out.
         let report = String::from_utf8_lossy(&output.stderr);
         let mut message = if report.contains("server-side revocation could not be confirmed") {
-            String::from("Signed out locally. Server-side credential revocation is unconfirmed.")
+            String::from("Local sign-in cleared. Server-side revocation is unconfirmed.")
         } else {
             String::from("Signed out of NyxID for this app.")
         };
@@ -310,7 +310,7 @@ impl Nyx {
                     .request_id
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() || b == b'-'),
-                "Invalid local NyxID login request ID"
+                "Invalid local NyxID authorization handle"
             );
             remove_file(
                 &self
@@ -321,9 +321,7 @@ impl Nyx {
             remove_file(&self.pending_path())?;
         }
         if env_text("NYXID_TOKEN")?.is_some_and(|s| !s.is_empty()) {
-            message.push_str(
-                " NYXID_TOKEN is still set for this process. Scripts will continue to use it.",
-            );
+            message.push_str(" Scripts will continue to use NYXID_TOKEN while it is set.");
         }
         Ok(message)
     }
@@ -332,10 +330,10 @@ impl Nyx {
         let profile = self.profile();
         ensure!(
             fs::read_to_string(profile.join("auth_kind"))
-                .context("Sign in to NyxID using this app first")?
+                .context("Sign in to NyxID with this app first")?
                 .trim()
                 == "agent_key",
-            "This action requires an Agent Key authorized for this app"
+            "This operation requires an Agent Key authorized for this app"
         );
         let base = fs::read_to_string(profile.join("base_url"))
             .context("The NyxID profile is missing its deployment URL")?;
@@ -346,12 +344,12 @@ impl Nyx {
         let file = profile.join("token");
         let meta = file
             .symlink_metadata()
-            .context("The app's Agent Key credential is missing. Sign in again")?;
+            .context("The Agent Key for this app is missing. Sign in again")?;
         ensure!(
             meta.is_file()
                 && meta.permissions().mode() & 0o077 == 0
                 && file.canonicalize()? == file,
-            "Store the NyxID credential in a private regular file in this app's profile"
+            "NyxID credentials must be stored in a private regular file owned by this app"
         );
         let token = fs::read_to_string(file)?;
         checked_token(token.trim())
@@ -393,17 +391,17 @@ impl Nyx {
         }
         .map_err(|error| match error {
             ureq::Error::Status(401, _) => {
-                anyhow::anyhow!("NyxID rejected the credential (HTTP 401). Sign in again")
+                anyhow::anyhow!("NyxID rejected the credentials (HTTP 401). Sign in again")
             }
             ureq::Error::Status(403, _) => {
-                anyhow::anyhow!("NyxID denied access (HTTP 403). Check the Agent Key permissions and its access to this connection")
+                anyhow::anyhow!("NyxID denied access (HTTP 403). Check the Agent Key permissions and connection scope")
             }
             ureq::Error::Status(code, _) => anyhow::anyhow!("NyxID request failed (HTTP {code})"),
             ureq::Error::Transport(err) => anyhow::anyhow!("NyxID network request failed ({})", err.kind()),
         })?;
         ensure!(
             (200..300).contains(&response.status()),
-            "NyxID returned an unsuccessful response (HTTP {})",
+            "Unexpected NyxID response (HTTP {})",
             response.status()
         );
         let mut bytes = Vec::new();
@@ -457,7 +455,7 @@ impl Nyx {
             .as_array()
             .or_else(|| body["models"].as_array())
             .or_else(|| body.as_array())
-            .context("NyxID did not return a model list. Enter the model ID manually")?;
+            .context("NyxID returned no model list. Enter a model ID manually")?;
         let mut seen = HashSet::new();
         let mut models = Vec::new();
         for row in rows {
@@ -510,34 +508,34 @@ fn checked_token(raw: &str) -> Result<String> {
 fn login_result(output: &Output) -> Result<Value> {
     if output.status.success() {
         return serde_json::from_slice(&output.stdout)
-            .context("The NyxID login response contains invalid JSON");
+            .context("NyxID returned an invalid JSON sign-in response");
     }
     let payload: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
     let code = payload["error"]["code"].as_str().unwrap_or("unknown");
     let message = match code {
-        "login_denied" => "Device authorization was denied. Start a new login",
-        "login_expired" => "The device code expired. Start a new login",
+        "login_denied" => "Device authorization was denied. Start a new sign-in",
+        "login_expired" => "The device code has expired. Start a new sign-in",
         "login_already_delivered" => {
-            "This grant was already delivered. Check the current profile or sign in again"
+            "Authorization was already delivered. Check your sign-in status or sign in again"
         }
         "login_pending" | "login_rate_limited" | "login_resume_busy" => {
-            "Resume the same login request later"
+            "Resume the pending authorization request later"
         }
         "login_request_not_found" | "login_code_invalid" => {
-            "The login request is no longer valid. Start a new login"
+            "The authorization request is no longer valid. Start a new sign-in"
         }
         "mfa_step_up_required" => {
-            "Complete multi-factor authentication on the approval page, then sign in again"
+            "Complete multifactor authentication on the authorization page, then sign in again"
         }
         "login_destination_mismatch" => {
-            "The selected deployment or profile differs from the original login request"
+            "The requested deployment or identity differs from the original authorization"
         }
         "login_unsupported" => "This deployment does not support Agent Key device authorization",
         "login_unavailable" => {
-            "NyxID is temporarily unavailable. Check your network and resume the same login request"
+            "Could not reach NyxID. Check your network and resume the pending request"
         }
-        "login_storage_failed" => "Could not save the login state. Check the app's data directory",
-        _ => "NyxID login command failed",
+        "login_storage_failed" => "Could not save the authorization state. Check the app directory",
+        _ => "NyxID authorization command failed",
     };
     bail!("{message} ({code}, {})", output.status)
 }

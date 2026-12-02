@@ -32,7 +32,7 @@ asset_name() {
         Linux/x86_64) printf '%s\n' nyx-llm-linux-x86_64 ;;
         Linux/aarch64|Linux/arm64) printf '%s\n' nyx-llm-linux-arm64 ;;
         Darwin/arm64) printf '%s\n' nyx-llm-macos-arm64 ;;
-        *) fail "No native release is available for this operating system and architecture." ;;
+        *) fail "No native build is available for this operating system and architecture." ;;
     esac
 }
 
@@ -49,7 +49,7 @@ check_sum() {
     else
         digest=$(shasum -a 256 < "$stage/$1")
     fi
-    [ "${digest%% *}" = "$expected" ] || fail "SHA-256 checksum mismatch for $1"
+    [ "${digest%% *}" = "$expected" ] || fail "SHA-256 verification failed for $1"
 }
 
 update() {
@@ -59,13 +59,13 @@ update() {
     exec 9>>"$root/update.lock"
     if ! lock write; then
         [ "$1" = auto ] && exit 0
-        fail "An installation or client is running. Exit it and try again."
+        fail "An installation or client is running. Try again after it exits."
     fi
 
     date +%s > "$root/last-check"
     latest=$(fetch --max-time 8 -I -o /dev/null -w '%{url_effective}' "$releases/latest")
     tag=${latest#"$releases/tag/"}
-    [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Could not determine the latest stable version"
+    [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Could not identify the latest stable release"
     expected_version="nyx-llm ${tag#v}"
     if [ -x "$binary" ] && [ -x "$launcher" ] && [ "$("$binary" --version)" = "$expected_version" ]; then
         return
@@ -81,7 +81,7 @@ update() {
     check_sum "$asset"
     check_sum install.sh
     chmod 700 "$stage/$asset" "$stage/install.sh"
-    [ "$("$stage/$asset" --version)" = "$expected_version" ] || fail "The downloaded binary does not match $tag"
+    [ "$("$stage/$asset" --version)" = "$expected_version" ] || fail "The downloaded binary version does not match $tag"
     sh -n "$stage/install.sh"
     mv -f "$stage/$asset" "$binary"
     mv -f "$stage/install.sh" "$launcher"
@@ -116,7 +116,7 @@ main() {
     fi
     [ "$#" -eq 0 ] || fail "Usage: sh install.sh"
     if [ -e "$entry" ] || [ -L "$entry" ]; then
-        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "Another program is already installed at $entry"
+        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "Another program already exists at $entry"
     fi
     update install
     mkdir -p "$HOME/.local/bin"

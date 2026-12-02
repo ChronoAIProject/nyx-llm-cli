@@ -114,7 +114,7 @@ impl Store {
                 return Ok(p);
             }
         }
-        anyhow::bail!("No executable found in the {} installation", t.label())
+        anyhow::bail!("The {} installation is missing its executable", t.label())
     }
     pub fn install(&self, t: Tool, update: bool) -> Result<()> {
         let _lock = self.lock(t)?;
@@ -181,7 +181,7 @@ impl Store {
             .status()?;
         ensure!(
             status.success(),
-            "Could not download the {} installer ({status})",
+            "Failed to download the {} installer ({status})",
             t.label()
         );
         io::Write::flush(&mut script)?;
@@ -194,7 +194,7 @@ impl Store {
             .status()?;
         ensure!(
             status.success(),
-            "Could not install {} ({status})",
+            "Failed to install {} ({status})",
             t.label()
         );
         drop(script);
@@ -204,9 +204,7 @@ impl Store {
                 let path = fs::canonicalize(home.join(d).join(t.name())).ok()?;
                 (path.starts_with(home) && path.is_file()).then_some(path)
             })
-            .context(
-                "The official installer did not create an executable in the application directory",
-            )?;
+            .context("The official installer did not create an executable in the app directory")?;
         ensure!(
             isolated(&candidate, home)?
                 .arg("--version")
