@@ -37,7 +37,10 @@ pub fn run_profile(store: &Store, tool: Tool, profile: &str, args: &[String]) ->
     store.update_due(tool)?;
     let _lock = store.shared_lock(tool)?;
     let executable = store.binary(tool)?;
-    let home = tempfile::Builder::new().prefix("nyx-llm-session-").tempdir()?;
+    // Codex refuses to create its executable helpers under the system temp directory.
+    let home = tempfile::Builder::new()
+        .prefix("session-")
+        .tempdir_in(store.dir(tool))?;
     store.stage_profile(tool, profile, home.path())?;
     let mut cmd = Command::new(executable);
     // Retain runtime dependencies and provider credentials exported by the user.

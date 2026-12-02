@@ -36,7 +36,15 @@ for tool in nyxid codex claude agy; do
         claude|agy) profile=/tmp/nyx-profile.json; printf '{}\n' > "$profile" ;;
     esac
     nyx-llm profile import "$tool" smoke "$profile"
-    version=$(timeout 20 nyx-llm profile run "$tool" smoke --version)
+    session_log=/tmp/nyx-profile-stderr
+    if ! version=$(timeout 20 nyx-llm profile run "$tool" smoke --version 2>"$session_log"); then
+        cat "$session_log" >&2
+        exit 1
+    fi
+    cat "$session_log" >&2
+    if [ "$tool" = codex ] && grep -F 'could not create PATH aliases' "$session_log"; then
+        exit 1
+    fi
     printf '%s\n' "$version" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+'
     printf '%s profile launched: %s\n' "$tool" "$version"
     NYX_VENDOR_TOOL="$tool" timeout 100 /opt/checks/vendor_journey --ignored --exact official_client_request --nocapture
