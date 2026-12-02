@@ -14,7 +14,7 @@ use std::io::{self, IsTerminal, Write};
 #[command(
     name = "nyx-llm",
     version,
-    about = "用 NyxID 管理私有 AI 客户端。直接打开进入中文终端界面。"
+    about = "Manage AI clients with NyxID. Run without arguments to open the terminal interface."
 )]
 struct App {
     #[command(subcommand)]
@@ -27,47 +27,47 @@ enum Switch {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// 打开中文全屏界面
+    /// Open the full-screen terminal interface
     Tui,
-    /// 显示 PATH、应用内的安装路径与当前模型
+    /// Show executable paths, managed installations and selected models
     Status,
-    /// 安装应用专用副本
+    /// Install an application-managed copy
     Install { tool: Tool },
-    /// 下载并切换到新的私有版本
+    /// Update the application-managed copy
     Update { tool: Tool },
-    /// 启动前自动检查更新
+    /// Set automatic updates for a managed tool
     AutoUpdate { tool: Tool, setting: Switch },
-    /// 选择 NyxID 部署地址
+    /// Set the NyxID deployment URL
     Instance { url: String },
-    /// 在浏览器批准设备登录
+    /// Start device login in a browser
     Login {
         #[arg(long)]
         no_wait: bool,
     },
-    /// 继续之前的设备授权
+    /// Resume a pending device authorization
     Resume,
-    /// 注销本应用 NyxID 会话
+    /// Sign out of the application's NyxID session
     Logout,
-    /// 创建供应商连接，打印浏览器授权地址
+    /// Create a provider connection and print its authorization URL
     Connect {
         tool: Tool,
         #[arg(long, value_enum, default_value = "official")]
         upstream: Upstream,
     },
-    /// 列出协议匹配的连接
+    /// List connections matching the client protocol
     Services {
         tool: Tool,
-        /// 包括由用户显式选择协议的其他连接
+        /// Include other connections for explicit protocol selection
         #[arg(long)]
         all: bool,
     },
-    /// 查看指定连接提供的模型
+    /// List models available through the selected connection
     Models {
         tool: Tool,
         #[arg(long)]
         service: String,
     },
-    /// 保存专用配置
+    /// Save a connection and model for this client
     Configure {
         tool: Tool,
         #[arg(long)]
@@ -75,15 +75,15 @@ enum Action {
         #[arg(long)]
         model: String,
     },
-    /// 列出可以恢复的配置
+    /// List saved configurations available to restore
     History {
         tool: Tool,
         #[arg(long)]
         json: bool,
     },
-    /// 恢复历史配置
+    /// Restore a saved configuration
     Restore { tool: Tool, snapshot: String },
-    /// 启动厂商客户端，转交其余参数
+    /// Launch the vendor client with the remaining arguments
     Run {
         tool: Tool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -102,7 +102,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
         Action::Tui => {
             ensure!(
                 io::stdin().is_terminal() && io::stdout().is_terminal(),
-                "TUI 需要交互终端"
+                "The terminal interface requires an interactive terminal"
             );
             return ui::run(&store);
         }
@@ -111,11 +111,11 @@ fn execute(action: Option<Action>) -> Result<i32> {
                 let s = store.settings(t)?;
                 let installations = store.installations(t);
                 println!(
-                    "{}  {}  {}  应用内自动更新{}",
+                    "{}  {}  {}  Managed auto-update {}",
                     t.label(),
                     installations.status(),
                     s.current.map(|r| r.selection.model).unwrap_or_default(),
-                    if s.auto_update { "开" } else { "关" }
+                    if s.auto_update { "on" } else { "off" }
                 );
                 for location in installations.locations() {
                     println!("  {location}");
@@ -124,27 +124,30 @@ fn execute(action: Option<Action>) -> Result<i32> {
         }
         Action::Install { tool } => {
             store.install(tool, false)?;
-            println!("{} 已安装", tool.label())
+            println!("Installed {}", tool.label())
         }
         Action::Update { tool } => {
             store.install(tool, true)?;
-            println!("{} 已更新", tool.label())
+            println!("Updated {}", tool.label())
         }
         Action::AutoUpdate { tool, setting } => store.auto(tool, matches!(setting, Switch::On))?,
         Action::Instance { url } => nyx::set_base(&store, &url)?,
         Action::Login { no_wait } => {
             let nyx = Nyx::new(&store)?;
             let challenge = nyx.login()?;
-            println!("登录地址  {}\n设备码    {}", challenge.url, challenge.code);
+            println!(
+                "Sign-in URL  {}\nDevice code  {}",
+                challenge.url, challenge.code
+            );
             io::stdout().flush()?;
             if !no_wait {
                 nyx.resume()?;
-                println!("已登录")
+                println!("Signed in")
             }
         }
         Action::Resume => {
             Nyx::new(&store)?.resume()?;
-            println!("已登录")
+            println!("Signed in")
         }
         Action::Logout => {
             println!("{}", Nyx::new(&store)?.logout()?);
@@ -173,7 +176,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
             let n = Nyx::new(&store)?;
             let s = n.service(tool, &service)?;
             store.select(tool, n.selection(&s, &model)?)?;
-            println!("已选用 {} / {}", s.name, model)
+            println!("Selected {} / {}", s.name, model)
         }
         Action::History { tool, json } => {
             let entries = store.settings(tool)?.history;
@@ -187,7 +190,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
         }
         Action::Restore { tool, snapshot } => {
             store.restore(tool, &snapshot)?;
-            println!("配置已恢复")
+            println!("Configuration restored")
         }
         Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments),
     }

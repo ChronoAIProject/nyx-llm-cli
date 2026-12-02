@@ -32,7 +32,7 @@ asset_name() {
         Linux/x86_64) printf '%s\n' nyx-llm-linux-x86_64 ;;
         Linux/aarch64|Linux/arm64) printf '%s\n' nyx-llm-linux-arm64 ;;
         Darwin/arm64) printf '%s\n' nyx-llm-macos-arm64 ;;
-        *) fail "此系统或处理器暂无原生发行版。" ;;
+        *) fail "No native release is available for this operating system and architecture." ;;
     esac
 }
 
@@ -43,13 +43,13 @@ fetch() {
 
 check_sum() {
     expected=$(awk -v name="$1" '$2 == name { print $1 }' "$stage/SHA256SUMS")
-    [ "${#expected}" -eq 64 ] || fail "$1 缺少唯一的 SHA-256 记录"
+    [ "${#expected}" -eq 64 ] || fail "Expected one SHA-256 checksum for $1"
     if command -v sha256sum >/dev/null 2>&1; then
         digest=$(sha256sum < "$stage/$1")
     else
         digest=$(shasum -a 256 < "$stage/$1")
     fi
-    [ "${digest%% *}" = "$expected" ] || fail "$1 的 SHA-256 校验失败"
+    [ "${digest%% *}" = "$expected" ] || fail "SHA-256 checksum mismatch for $1"
 }
 
 update() {
@@ -59,13 +59,13 @@ update() {
     exec 9>>"$root/update.lock"
     if ! lock write; then
         [ "$1" = auto ] && exit 0
-        fail "安装或客户端正在运行，请在退出后重试。"
+        fail "An installation or client is running. Exit it and try again."
     fi
 
     date +%s > "$root/last-check"
     latest=$(fetch --max-time 8 -I -o /dev/null -w '%{url_effective}' "$releases/latest")
     tag=${latest#"$releases/tag/"}
-    [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "无法识别最新稳定版本"
+    [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Could not determine the latest stable version"
     expected_version="nyx-llm ${tag#v}"
     if [ -x "$binary" ] && [ -x "$launcher" ] && [ "$("$binary" --version)" = "$expected_version" ]; then
         return
@@ -81,11 +81,11 @@ update() {
     check_sum "$asset"
     check_sum install.sh
     chmod 700 "$stage/$asset" "$stage/install.sh"
-    [ "$("$stage/$asset" --version)" = "$expected_version" ] || fail "下载的程序版本与 $tag 不匹配"
+    [ "$("$stage/$asset" --version)" = "$expected_version" ] || fail "The downloaded binary does not match $tag"
     sh -n "$stage/install.sh"
     mv -f "$stage/$asset" "$binary"
     mv -f "$stage/install.sh" "$launcher"
-    printf 'nyx-llm 已安装 %s\n' "$tag" >&2
+    printf 'Installed nyx-llm %s\n' "$tag" >&2
 }
 
 update_due() {
@@ -100,32 +100,32 @@ update_due() {
 main() {
     if [ "${0##*/}" = nyx-llm ]; then
         if [ "${1:-}" = self-update ]; then
-            [ "$#" -eq 1 ] || fail "用法: nyx-llm self-update"
+            [ "$#" -eq 1 ] || fail "Usage: nyx-llm self-update"
             exec sh "$launcher" --update
         fi
         if update_due; then
-            sh "$launcher" --auto || printf '自动升级暂不可用，继续使用已安装版本。\n' >&2
+            sh "$launcher" --auto || printf 'Automatic update unavailable. Continuing with the installed version.\n' >&2
         fi
         exec 9<"$root/update.lock"
         lock read
         exec "$binary" "$@"
     fi
     if [ "$0" = "$launcher" ]; then
-        case ${1:-} in --auto) update auto ;; --update) update manual ;; *) fail "未知升级操作" ;; esac
+        case ${1:-} in --auto) update auto ;; --update) update manual ;; *) fail "Unknown update operation" ;; esac
         return
     fi
-    [ "$#" -eq 0 ] || fail "用法: sh install.sh"
+    [ "$#" -eq 0 ] || fail "Usage: sh install.sh"
     if [ -e "$entry" ] || [ -L "$entry" ]; then
-        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "$entry 已有其他程序"
+        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "Another program is already installed at $entry"
     fi
     update install
     mkdir -p "$HOME/.local/bin"
     if ! ln -s "$launcher" "$entry" 2>/dev/null; then
-        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "$entry 已被占用"
+        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "The path $entry is already in use"
     fi
     case :${PATH:-}: in
-        *:"$HOME/.local/bin":*) printf '运行 nyx-llm 打开终端界面。\n' ;;
-        *) printf '运行 "%s" 打开终端界面。使用短命令可以执行 export PATH="$HOME/.local/bin:$PATH"。\n' "$entry" ;;
+        *:"$HOME/.local/bin":*) printf 'Run nyx-llm to open the terminal interface.\n' ;;
+        *) printf 'Run "%s" to open the terminal interface. To use the short command, run export PATH="$HOME/.local/bin:$PATH".\n' "$entry" ;;
     esac
 }
 

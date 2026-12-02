@@ -272,12 +272,12 @@ impl Pty {
             };
             ensure!(
                 remaining > 0 && unsafe { libc::poll(&mut p, 1, remaining) } > 0,
-                "未看到 {text:?}，终端输出 {}",
+                "Timed out waiting for {text:?}. Terminal output was {}",
                 String::from_utf8_lossy(&bytes)
             );
             let mut buf = [0u8; 8192];
             let n = self.master.read(&mut buf)?;
-            ensure!(n != 0, "终端已关闭");
+            ensure!(n != 0, "The terminal closed");
             bytes.extend_from_slice(&buf[..n]);
         }
         Ok(())
@@ -301,20 +301,20 @@ fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
     let mut p = Pty::start(f.command())?;
     p.expect("NyxID")?;
     p.send(b"\x1b[B\r")?;
-    p.expect("安装 Codex")?;
+    p.expect("Install Codex for this app")?;
     p.send(b"\x1b[B\r")?;
     p.expect("My Work")?;
     p.send(b"\r")?;
     p.expect("sample-a")?;
     p.send(b"\r")?;
-    p.expect("已应用模型")?;
+    p.expect("Applied model sample-a.")?;
     p.send(b"q")?;
     p.expect("\x1b[?1049l")?;
-    ensure!(p.child.wait()?.success(), "TUI 退出失败");
+    ensure!(p.child.wait()?.success(), "The TUI exited unsuccessfully");
     let mut mode = std::mem::MaybeUninit::uninit();
     ensure!(
         unsafe { libc::tcgetattr(p.slave.as_raw_fd(), mode.as_mut_ptr()) } == 0,
-        "无法读取终端状态"
+        "Could not read terminal settings"
     );
     let flags = unsafe { mode.assume_init() }.c_lflag;
     assert_eq!(
@@ -346,7 +346,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
     let mut terminal = Pty::start(command)?;
     terminal.expect("NyxID")?;
     terminal.send(b"\x1b[B\r")?;
-    terminal.expect("安装 Codex")?;
+    terminal.expect("Install Codex for this app")?;
     terminal.send(b"\x1b[B\r")?;
     terminal.expect("My Work")?;
     terminal.send(b"\x1b[F\r")?;
@@ -364,7 +364,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
         .env("NYX_LLM_BROWSER_DIR", dir.path())
         .env("NYX_LLM_BROWSER_RESULT", "failed");
     let mut terminal = Pty::start(resumed)?;
-    terminal.expect("无法打开浏览器")?;
+    terminal.expect("Could not open the browser")?;
     assert!(!dir.path().join("url").exists());
     terminal.send(b"\r")?;
     terminal.expect("My Work")?;
@@ -421,7 +421,9 @@ fn inherited_path_reports_the_first_executable_and_private_copy_separately() -> 
     assert!(swapped.contains(root.join("second/codex").to_str().unwrap()));
     assert!(!swapped.contains("first/codex"));
     let mut tui = Pty::start(command("first"))?;
-    tui.expect("和应用内均已安装")?;
+    assert!(status.contains("On PATH and managed"));
+    // The terminal may position the cursor across spaces in an unselected row.
+    tui.expect("managed")?;
     tui.send(b"\x1b[B\r")?;
     tui.expect("first/codex")?;
     tui.send(b"q")?;

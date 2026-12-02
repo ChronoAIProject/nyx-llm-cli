@@ -38,12 +38,12 @@ pub fn run(store: &Store, tool: Tool, args: &[String]) -> Result<i32> {
     let mut selected = store
         .settings(tool)?
         .current
-        .context("请先选择连接和模型")?
+        .context("Select a connection and model first")?
         .selection;
     let nyx = Nyx::new(store)?;
     ensure!(
         selected.base == nyx.base,
-        "当前连接属于另一个 NyxID 部署，请重新选择"
+        "This connection belongs to a different NyxID deployment. Select a connection again"
     );
     selected.endpoint = validate_endpoint(&nyx.base, &selected.endpoint)?;
     let token = nyx.token()?;
@@ -77,7 +77,7 @@ pub fn run(store: &Store, tool: Tool, args: &[String]) -> Result<i32> {
         }
         Tool::Nyxid => unreachable!(),
     };
-    foreground(cmd.args(args)).with_context(|| format!("无法启动 {}", tool.label()))
+    foreground(cmd.args(args)).with_context(|| format!("Could not launch {}", tool.label()))
 }
 
 fn agy_options(cmd: &mut Command, model: &str, local: &Client) {
@@ -157,7 +157,7 @@ impl Drop for SignalScope {
 fn foreground(command: &mut Command) -> Result<i32> {
     let mut sockets = SIGNAL_SOCKETS
         .lock()
-        .map_err(|_| anyhow::anyhow!("无法初始化信号通道"))?;
+        .map_err(|_| anyhow::anyhow!("Could not initialize the signal channel"))?;
     if sockets.is_none() {
         let (tx, rx) = UnixDatagram::pair()?;
         tx.set_nonblocking(true)?;
@@ -256,7 +256,11 @@ impl Relay {
                 key: String::new(),
             },
         };
-        let input = relay.process.stdin.as_mut().context("无法初始化中继")?;
+        let input = relay
+            .process
+            .stdin
+            .as_mut()
+            .context("Could not initialize the relay")?;
         let config = Upstream {
             instance: selected.pin_instance.then(|| selected.id.clone()),
             tool: tool.name().into(),
@@ -267,9 +271,15 @@ impl Relay {
         serde_json::to_writer(&mut *input, &config)?;
         input.write_all(b"\n")?;
         let mut line = String::new();
-        BufReader::new(relay.process.stdout.take().context("无法读取中继")?)
-            .read_line(&mut line)?;
-        relay.client = serde_json::from_str(&line).context("本地中继未能启动")?;
+        BufReader::new(
+            relay
+                .process
+                .stdout
+                .take()
+                .context("Could not read from the relay")?,
+        )
+        .read_line(&mut line)?;
+        relay.client = serde_json::from_str(&line).context("The local relay failed to start")?;
         Ok(relay)
     }
 }
@@ -284,15 +294,19 @@ pub fn serve_relay() -> Result<()> {
     let mut input = io::stdin().lock();
     let mut line = String::new();
     input.read_line(&mut line)?;
-    let upstream: Upstream = serde_json::from_str(&line).context("中继缺少启动参数")?;
+    let upstream: Upstream =
+        serde_json::from_str(&line).context("Invalid or missing relay startup settings")?;
     let prefix = match upstream.tool.as_str() {
         "claude" => "/v1/",
         "agy" => "/v1beta/",
-        _ => bail!("不支持的中继协议"),
+        _ => bail!("Unsupported relay protocol"),
     };
     let endpoint = validate_endpoint(&upstream.base, &upstream.endpoint)?;
     let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
-    let address = server.server_addr().to_ip().context("无法绑定本地端口")?;
+    let address = server
+        .server_addr()
+        .to_ip()
+        .context("Could not bind a local port")?;
     let key: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
         .take(43)

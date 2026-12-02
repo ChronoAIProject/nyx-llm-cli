@@ -55,15 +55,15 @@ pub struct Installations {
 impl Installations {
     pub fn status(&self) -> &'static str {
         match (&self.on_path, &self.managed) {
-            (Some(_), Some(_)) => "PATH 和应用内均已安装",
-            (Some(_), None) => "PATH 已安装",
-            (None, Some(_)) => "应用内已安装",
-            (None, None) => "未安装",
+            (Some(_), Some(_)) => "On PATH and managed",
+            (Some(_), None) => "On PATH",
+            (None, Some(_)) => "Managed",
+            (None, None) => "Not installed",
         }
     }
 
     pub fn locations(&self) -> impl Iterator<Item = String> + '_ {
-        [("PATH", &self.on_path), ("应用内", &self.managed)]
+        [("PATH", &self.on_path), ("Managed", &self.managed)]
             .into_iter()
             .filter_map(|(label, path)| {
                 path.as_ref()
@@ -99,8 +99,11 @@ impl Store {
         let build = root
             .join("active")
             .canonicalize()
-            .with_context(|| format!("请先安装 {}", t.label()))?;
-        ensure!(build.parent() == Some(root.as_path()), "无效的工具安装目录");
+            .with_context(|| format!("Install {} first", t.label()))?;
+        ensure!(
+            build.parent() == Some(root.as_path()),
+            "Invalid tool installation directory"
+        );
         for bin in [".local/bin", "bin", ".cargo/bin"] {
             let path = build.join(bin).join(t.name());
             if let Ok(p) = path.canonicalize()
@@ -111,7 +114,7 @@ impl Store {
                 return Ok(p);
             }
         }
-        anyhow::bail!("{} 安装中缺少可执行文件", t.label())
+        anyhow::bail!("No executable found in the {} installation", t.label())
     }
     pub fn install(&self, t: Tool, update: bool) -> Result<()> {
         let _lock = self.lock(t)?;
@@ -176,7 +179,11 @@ impl Store {
             .arg(url)
             .current_dir(home)
             .status()?;
-        ensure!(status.success(), "下载 {} 安装器失败 ({status})", t.label());
+        ensure!(
+            status.success(),
+            "Could not download the {} installer ({status})",
+            t.label()
+        );
         io::Write::flush(&mut script)?;
         let status = isolated(shell, home)?
             .arg(script.path())
@@ -185,7 +192,11 @@ impl Store {
             .current_dir(home)
             .stdin(Stdio::null())
             .status()?;
-        ensure!(status.success(), "{} 安装失败 ({status})", t.label());
+        ensure!(
+            status.success(),
+            "Could not install {} ({status})",
+            t.label()
+        );
         drop(script);
         let candidate = [".local/bin", "bin", ".cargo/bin"]
             .iter()
@@ -193,7 +204,9 @@ impl Store {
                 let path = fs::canonicalize(home.join(d).join(t.name())).ok()?;
                 (path.starts_with(home) && path.is_file()).then_some(path)
             })
-            .context("官方安装器未在应用目录生成可执行文件")?;
+            .context(
+                "The official installer did not create an executable in the application directory",
+            )?;
         ensure!(
             isolated(&candidate, home)?
                 .arg("--version")
@@ -201,7 +214,7 @@ impl Store {
                 .stdin(Stdio::null())
                 .status()?
                 .success(),
-            "新版本无法启动"
+            "The new version could not start"
         );
         let temp_link = home.join(".activate");
         symlink(home.file_name().unwrap(), &temp_link)?;

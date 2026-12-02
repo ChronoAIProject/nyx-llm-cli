@@ -1,6 +1,6 @@
 # Nyx LLM
 
-在中文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 用户和 TUI 用户运行同一份 Rust 程序。
+在英文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 用户和 TUI 用户运行同一份 Rust 程序。
 
 ## 本机安装
 
@@ -20,10 +20,10 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 **Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
-1. 选择 **NyxID → 设备登录**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选「继续登录」。
-2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择安装，再选择「配置连接和模型」。
-3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选「按当前客户端协议使用其他连接」。上游需要支持该客户端的协议。选择「添加供应商连接 → llm.aelf.dev」后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按「已填写，读取连接」。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
-4. 从工具页选择「启动」。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
+1. 选择 **NyxID → Sign in with a device code**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选「Resume device sign-in」。
+2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择安装，再选择「Choose a connection and model」。
+3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选「Show other connections」。上游需要支持该客户端的协议。选择「Add a provider connection → llm.aelf.dev」后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按「Refresh connections」。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
+4. 从工具页选择对应的 Launch 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
 
 自托管用户可以在 NyxID 工具页修改部署地址。Docker 内的回环地址指向容器本身。浏览器授权所用的页面地址须能从执行批准的设备访问。
 
@@ -33,7 +33,7 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 直接运行原生 Rust 二进制时，客户端使用调用者的当前工作目录。应用将管理数据写入 `~/.config/nyx-llm-cli/rust-v1/`。设置 `NYX_LLM_STATE_DIR` 可更换父目录。工具安装在各自的私有版本目录，验证可运行后切换。应用调用的厂商客户端使用私有 HOME。
 
-打开工具页或运行 `nyx-llm status` 可以查看安装位置。应用按启动它的 shell 导出的 `PATH` 顺序显示第一个可执行命令。Bash 用户在已加载 `.bashrc` 的终端中启动即可。用 Docker 启动时显示容器内的命令。选择「安装」后，应用将专用副本放在 `~/.config/nyx-llm-cli/rust-v1/<工具名>/versions/`，并在详情中显示当前使用的文件。启动、登录和自动更新使用应用内副本。
+打开工具页或运行 `nyx-llm status` 可以查看安装位置。应用按启动它的 shell 导出的 `PATH` 顺序显示第一个可执行命令。Bash 用户在已加载 `.bashrc` 的终端中启动即可。用 Docker 启动时显示容器内的命令。选择对应的 Install 菜单项后，应用将专用副本放在 `~/.config/nyx-llm-cli/rust-v1/<工具名>/versions/`，并在详情中显示当前使用的文件。启动、登录和自动更新使用应用内副本。
 
 旧版 Python 曾经写入厂商配置并在状态目录保存原件。新版本从独立目录开始，模型选择历史从第一次设置起记录。旧版原件和清单仍在原位置。如需恢复旧版曾经改写的文件，使用原安装版本的恢复入口。[旧版说明与快照命令](https://github.com/ChronoAIProject/nyx-llm-cli/tree/81d04aa16f43443b84caf093126f6d1f6e69145f)
 
