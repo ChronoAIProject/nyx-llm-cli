@@ -148,7 +148,7 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         fs::create_dir_all(p.parent().unwrap())?;
         fs::write(p, marker)?;
     }
-    assert!(f.call(&[])?.contains("Manage private AI clients with NyxID"));
+    assert!(f.call(&[])?.contains("Manage CLI installations, configuration profiles and NyxID connections"));
     assert!(f.call(&["services", "codex"])?.contains("work"));
     assert!(
         f.call(&["models", "codex", "--service", "work"])?
@@ -376,7 +376,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
 }
 
 #[test]
-fn inherited_path_reports_the_first_executable_and_private_copy_separately() -> Result<()> {
+fn inherited_path_selects_the_first_executable_and_ignores_legacy_copies() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let f = Fixture::start()?;
     let root = f.home.path();
@@ -410,7 +410,7 @@ fn inherited_path_reports_the_first_executable_and_private_copy_separately() -> 
         status.contains(root.join("first/codex").to_str().unwrap()),
         "{status}"
     );
-    assert!(status.contains(managed.join("release-test/bin/codex").to_str().unwrap()));
+    assert!(!status.contains(managed.join("release-test/bin/codex").to_str().unwrap()));
     assert!(status.contains(root.join("nyxid").to_str().unwrap()));
     assert!(
         !status.contains("second/codex")
@@ -422,14 +422,100 @@ fn inherited_path_reports_the_first_executable_and_private_copy_separately() -> 
     assert!(swapped.contains(root.join("second/codex").to_str().unwrap()));
     assert!(!swapped.contains("first/codex"));
     let mut tui = Pty::start(command("first"))?;
-    assert!(status.contains("On PATH and managed"));
-    // The terminal may position the cursor across spaces in an unselected row.
-    tui.expect("managed")?;
+    assert!(status.contains("Codex  Installed"));
+    tui.expect("NyxID")?;
     tui.send(b"\x1b[B\r")?;
     tui.expect("first/codex")?;
     tui.send(b"q")?;
     tui.expect("\x1b[?1049l")?;
     assert!(tui.child.wait()?.success());
     assert!(!root.join("should-not-run").exists());
+    Ok(())
+}
+
+#[test]
+fn saved_native_profile_runs_with_the_path_executable_without_changing_global_settings() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    const CASE: &str = "saved_native_profile_runs_with_the_path_executable_without_changing_global_settings";
+    if let Some(expected) = env::var_os("NYX_TEST_SESSION_CONTENT") {
+        let desktop = std::path::PathBuf::from(env::var_os("CODEX_HOME").unwrap());
+        let home = std::path::PathBuf::from(env::var_os("HOME").unwrap());
+        assert_eq!(desktop, home.join(".codex"));
+        let file = desktop.join("config.toml");
+        assert_eq!(fs::read_to_string(&file)?, expected.to_str().unwrap());
+        assert_eq!(env::current_dir()?, std::path::PathBuf::from(env::var_os("NYX_TEST_CWD").unwrap()));
+        fs::write(&file, "session changes")?;
+        fs::write(env::var_os("NYX_TEST_SESSION_PATH").unwrap(), home.as_os_str().as_encoded_bytes())?;
+        return Ok(());
+    }
+    let f = Fixture::start()?;
+    let root = f.home.path();
+    let global = root.join(".codex/config.toml");
+    let original = "# keep this comment\nmodel = 'original'\n";
+    let other = "model = 'alternate'\n";
+    fs::create_dir_all(global.parent().unwrap())?;
+    fs::write(&global, original)?;
+    f.call(&["profile", "backup", "codex", "original"])?;
+    let other_file = root.join("alternate.toml");
+    fs::write(&other_file, other)?;
+    f.call(&["profile", "import", "codex", "alternate", other_file.to_str().unwrap()])?;
+    symlink(env::current_exe()?, root.join("codex"))?;
+    let session_path = root.join("session-path");
+    let result = f.command().env("PATH", root)
+        .env("NYX_TEST_SESSION_PATH", &session_path)
+        .env("NYX_TEST_SESSION_CONTENT", other)
+        .env("NYX_TEST_CWD", root)
+        .current_dir(root).args(["profile", "run", "codex", "alternate", "--exact", CASE]).output()?;
+    ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(!std::path::Path::new(&fs::read_to_string(session_path)?).exists());
+    assert_eq!(fs::read_to_string(&global)?, original);
+    f.call(&["profile", "apply", "codex", "alternate"])?;
+    assert_eq!(fs::read_to_string(&global)?, other);
+    let profiles = f.call(&["profile", "list", "codex"])?;
+    let backup = profiles.lines().find(|name| !["original", "alternate"].contains(name)).unwrap();
+    f.call(&["profile", "restore", "codex", backup])?;
+    assert_eq!(fs::read_to_string(global)?, original);
+    Ok(())
+}
+
+#[test]
+fn keyboard_backs_up_imports_applies_and_restores_a_global_profile() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = fixture.home.path();
+    let config = root.join(".codex/config.toml");
+    fs::create_dir(config.parent().unwrap())?;
+    let original = b"# original settings\nmodel = 'initial'\n";
+    let later_edit = b"# edit made after the named backup\nmodel = 'revised'\n";
+    let imported = b"# imported settings\nmodel = 'work'\n";
+    fs::write(&config, original)?;
+    fs::write(root.join("my settings.toml"), imported)?;
+
+    let mut command = fixture.command();
+    command.env("PATH", root).current_dir(root);
+    let mut terminal = Pty::start(command)?;
+    terminal.expect("NyxID")?;
+    // Select Codex, open Configuration profiles, and name the default backup.
+    terminal.send(b"\x1b[B\r\x1b[B\x1b[B\r\rOriginal settings\r")?;
+    terminal.expect("Saved profile Original settings.")?;
+
+    fs::write(&config, later_edit)?;
+    // The named backup is selected. Move up to Import, enter the path, then the name.
+    terminal.send(b"\x1b[A\rmy settings.toml\rWork settings\r")?;
+    terminal.expect("Saved profile Work settings.")?;
+    assert_eq!(fs::read(&config)?, later_edit);
+
+    terminal.send(b"\r\r")?;
+    terminal.expect("Applied Work settings globally.")?;
+    assert_eq!(fs::read(&config)?, imported);
+
+    // Applying a profile selects its automatic backup for an immediate undo.
+    terminal.send(b"\r\r")?;
+    terminal.send(b"q")?;
+    terminal.expect("\x1b[?1049l")?;
+    ensure!(terminal.child.wait()?.success(), "TUI did not exit successfully");
+    assert_eq!(fs::read(&config)?, later_edit);
+    let names = fixture.call(&["profile", "list", "codex"])?;
+    assert!(names.lines().any(|name| name == "Original settings"));
+    assert!(names.lines().any(|name| name == "Work settings"));
     Ok(())
 }

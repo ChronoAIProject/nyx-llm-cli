@@ -30,6 +30,34 @@ use crate::{
     tools::isolated,
 };
 
+/// Run the user's executable in its normal working directory. Vendor settings
+/// and writes for this invocation belong to a fresh session configuration.
+pub fn run_profile(store: &Store, tool: Tool, profile: &str, args: &[String]) -> Result<i32> {
+    tool.catalog()?;
+    store.update_due(tool)?;
+    let _lock = store.shared_lock(tool)?;
+    let executable = store.binary(tool)?;
+    let home = tempfile::Builder::new().prefix("nyx-llm-session-").tempdir()?;
+    store.stage_profile(tool, profile, home.path())?;
+    let mut cmd = Command::new(executable);
+    // Retain runtime dependencies and provider credentials exported by the user.
+    // The named settings live in the temporary HOME, even if the calling shell
+    // points a vendor-specific settings directory at the live configuration.
+    cmd.env("HOME", home.path());
+    for (key, dir) in [
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_CACHE_HOME", ".cache"),
+        ("CODEX_HOME", ".codex"),
+        ("CLAUDE_CONFIG_DIR", ".claude"),
+        ("AGY_CONFIG_DIR", ".gemini/antigravity-cli"),
+    ] {
+        cmd.env(key, home.path().join(dir));
+    }
+    foreground(cmd.args(args)).with_context(|| format!("Could not launch {}", tool.label()))
+}
+
 pub fn run(store: &Store, tool: Tool, args: &[String]) -> Result<i32> {
     tool.catalog()?;
     store.update_due(tool)?;

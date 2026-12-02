@@ -97,7 +97,8 @@ class NativeInstall(unittest.TestCase):
         self.assertEqual(json.loads(self.invoke(self.launcher, *args)), args)
         self.env["LATEST"] = "v1.1.0"
         self.release("1.1.0")
-        self.invoke(self.launcher, "self-update")
+        self.assertEqual(json.loads(self.invoke(self.launcher, "update", "codex")), ["update", "codex"])
+        self.invoke(self.launcher, "update")
         self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.1.0")
 
     def test_platforms_and_unsupported_architecture(self):

@@ -3,7 +3,6 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -245,20 +244,11 @@ fn journey(bin: &Path, home: &Path, base: &str) -> Result<()> {
 fn official_device_login_and_first_connection() -> Result<()> {
     let bin =
         PathBuf::from(env::var_os("NYX_ACCEPTANCE_BIN").context("NYX_ACCEPTANCE_BIN is required")?);
-    let root = env::var_os("NYX_LLM_STATE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").expect("HOME")).join(".config/nyx-llm-cli")
-        });
-    let installed = root.join("rust-v1/nyxid/versions/active/.local/bin/nyxid");
+    let installed = PathBuf::from(env::var_os("HOME").context("HOME")?).join(".local/bin/nyxid");
     let home = tempfile::tempdir()?;
-    let versions = home
-        .path()
-        .join(".config/nyx-llm-cli/rust-v1/nyxid/versions");
-    let release = versions.join("release-fixture/.local/bin");
+    let release = home.path().join(".local/bin");
     fs::create_dir_all(&release)?;
-    fs::copy(installed, release.join("nyxid"))?;
-    symlink("release-fixture", versions.join("active"))?;
+    std::os::unix::fs::symlink(installed, release.join("nyxid"))?;
     let version = Command::new(release.join("nyxid"))
         .arg("--version")
         .env_clear()

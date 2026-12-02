@@ -12,7 +12,7 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 ~/.local/bin/nyx-llm
 ```
 
-当 `~/.local/bin` 已在 PATH 中时，可以直接输入 `nyx-llm`。安装版启动时每天检查一次稳定版更新，可运行 `nyx-llm self-update` 立即升级，或设置 `NYX_LLM_NO_UPDATE=1` 关闭自动检查。直接下载的独立二进制可加执行权限后运行。macOS 程序使用 ad hoc 签名，构建时在 Linux Docker 中检查 Mach-O 架构、最低系统版本和签名。[版本和校验文件](https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest)
+当 `~/.local/bin` 已在 PATH 中时，可以直接输入 `nyx-llm`。安装版启动时每天检查一次稳定版更新，可运行 `nyx-llm update` 立即升级，或设置 `NYX_LLM_NO_UPDATE=1` 关闭自动检查。直接下载的独立二进制可加执行权限后运行。macOS 程序使用 ad hoc 签名，构建时在 Linux Docker 中检查 Mach-O 架构、最低系统版本和签名。[版本和校验文件](https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest)
 
 也可从 Actions 下载 Apple Silicon 的双击启动包，解压后打开 `Nyx LLM.command`。[构建工件](https://github.com/ChronoAIProject/nyx-llm-cli/actions/workflows/nyx-llm-cli.yml?query=branch%3Adev)
 
@@ -20,8 +20,8 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 **Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
-1. 选择 **NyxID → Device sign-in**。程序自动安装私有 NyxID CLI。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选 **Continue sign-in**。
-2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。选择 **Install** 对应的工具，再选择 **Set connection and model**。
+1. 选择 **NyxID → Device sign-in**。程序复用已安装的 NyxID CLI，缺少时为当前用户安装。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选 **Continue sign-in**。
+2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。首次使用时可以安装缺少的工具，已有的工具直接选择 **Set connection and model**。
 3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选 **Use other connections with this protocol**。上游需要支持该客户端的协议。选择 **Add provider connection → llm.aelf.dev**后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按 **Load connections**。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
 4. 从工具页选择对应的 **Launch** 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
 
@@ -29,11 +29,27 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 ## 数据与工作目录
 
-启动器使用两个 Docker 卷。**nyx-llm-home** 保存应用管理的四款工具、登录状态和模型选择，**nyx-llm-work** 提供客户端的持久工作目录。可在这个工作目录克隆项目。启动器不挂载宿主 HOME、Docker socket 或现役 CLI 目录。
+启动器使用两个 Docker 卷。**nyx-llm-home** 保存容器用户的工具、配置、登录状态和模型选择，**nyx-llm-work** 提供客户端的持久工作目录。可在这个工作目录克隆项目。启动器不挂载宿主 HOME、Docker socket 或现役 CLI 目录。
 
-直接运行原生 Rust 二进制时，客户端使用调用者的当前工作目录。应用将管理数据写入 `~/.config/nyx-llm-cli/rust-v1/`。设置 `NYX_LLM_STATE_DIR` 可更换父目录。工具安装在各自的私有版本目录，验证可运行后切换。应用调用的厂商客户端使用私有 HOME。
+原生模式使用当前 shell 的 `PATH` 和工作目录。已有命令直接用于启动和登录。缺少的命令由上游安装器为当前用户安装。Docker 模式查找和管理容器用户的 CLI。用 `nyx-llm status` 查看实际命令路径。工具页显示实际采用的路径。外部安装的工具继续由原包管理器更新，应用为用户安装的工具可在工具页或用 `nyx-llm update codex` 更新。旧版应用内副本保留在原处。
 
-打开工具页或运行 `nyx-llm status` 可以查看安装位置。应用按启动它的 shell 导出的 `PATH` 顺序显示第一个可执行命令。Bash 用户在已加载 `.bashrc` 的终端中启动即可。用 Docker 启动时显示容器内的命令。选择对应的 Install 菜单项后，应用将专用副本放在 `~/.config/nyx-llm-cli/rust-v1/<工具名>/versions/`，并在详情中显示当前使用的文件。启动、登录和自动更新使用应用内副本。
+## 备份、切换和临时使用配置
+
+在客户端工具页选择 **Configuration profiles**。先选择 **Back up current configuration** 给现在的配置命名，或通过 **Import a configuration file** 导入另一份设置。选中档案后：
+
+- **Apply to global configuration** 先保存当前设置为可恢复的备份，然后替换该客户端的用户配置。之后直接运行厂商命令也会使用新设置。选中备份再应用即可撤回。
+- **Launch once with this profile** 从当前工作目录启动同一个 CLI，为本次运行使用临时 HOME 和所选配置。客户端退出后清理临时目录。该进程可使用从 shell 导出的提供商凭据。
+
+配置档案保存 Codex 的 `config.toml`、Claude Code 或 Antigravity 的 `settings.json`。全局操作遵循 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`AGY_CONFIG_DIR`；未设置时使用厂商默认位置。档案位于 `~/.config/nyx-llm-cli/rust-v1/` 下各工具的目录，设置文件中自带的凭据也可能包含在档案内。厂商独立账户文件及操作系统钥匙串由各客户端管理。NyxID 连接、模型选择和应用登录仍可从工具页管理。
+
+```sh
+nyx-llm profile backup codex personal
+nyx-llm profile import codex work ./work.toml
+nyx-llm profile run codex work --version
+nyx-llm profile apply codex work
+nyx-llm profile list codex
+nyx-llm profile restore codex personal
+```
 
 旧版 Python 曾经写入厂商配置并在状态目录保存原件。新版本从独立目录开始，模型选择历史从第一次设置起记录。旧版原件和清单仍在原位置。如需恢复旧版曾经改写的文件，使用原安装版本的恢复入口。[旧版说明与快照命令](https://github.com/ChronoAIProject/nyx-llm-cli/tree/81d04aa16f43443b84caf093126f6d1f6e69145f)
 

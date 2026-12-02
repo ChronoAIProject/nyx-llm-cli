@@ -189,7 +189,7 @@ impl Nyx {
             .env("NYXID_SKIP_SKILL_SELF_HEAL", "1")
             .stdin(Stdio::null())
             .output()
-            .context("Could not run the private NyxID client")
+            .context("Could not run the installed NyxID client")
     }
 
     pub fn login(&self) -> Result<Challenge> {

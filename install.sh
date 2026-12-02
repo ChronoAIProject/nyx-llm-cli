@@ -99,6 +99,9 @@ update_due() {
 
 main() {
     if [ "${0##*/}" = nyx-llm ]; then
+        if [ "$#" -eq 1 ] && [ "$1" = update ]; then
+            exec sh "$launcher" --update
+        fi
         if [ "${1:-}" = self-update ]; then
             [ "$#" -eq 1 ] || fail "Usage: nyx-llm self-update"
             exec sh "$launcher" --update

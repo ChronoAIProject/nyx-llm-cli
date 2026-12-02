@@ -2,15 +2,44 @@
 set -eu
 # Simulate a populated production home before the very first install.
 mkdir -p "$HOME/.local/bin" "$HOME/.nyxid" "$HOME/.codex" "$HOME/.claude" "$HOME/.gemini/antigravity-cli"
-for name in .local/bin/nyxid .local/bin/codex .local/bin/claude .local/bin/agy .nyxid/access_token .codex/config.toml .codex/auth.json .claude/settings.json .gemini/antigravity-cli/settings.json .bashrc .zshrc; do
-    printf 'production sentinel for %s\n' "$name" > "$HOME/$name"
+for name in .nyxid/access_token .codex/config.toml .codex/auth.json .claude/settings.json .gemini/antigravity-cli/settings.json .bashrc .zshrc; do
+    case "$name" in
+        *.json) printf '{}\n' > "$HOME/$name" ;;
+        .nyxid/access_token) printf 'fixture-access-token\n' > "$HOME/$name" ;;
+        *) printf '# Existing %s\n' "$name" > "$HOME/$name" ;;
+    esac
     sha256sum "$HOME/$name" >> /tmp/production-files.sha256
 done
 for tool in nyxid codex claude agy; do
-    timeout 240 nyx-llm install "$tool"
+    # A broken/non-executable entry can belong to another installer.
+    blocker="$HOME/.local/bin/$tool"
+    printf 'existing file for %s\n' "$tool" > "$blocker"
+    if nyx-llm install "$tool"; then echo "overwrote $blocker" >&2; exit 1; fi
+    test "$(cat "$blocker")" = "existing file for $tool"
+    rm "$blocker"
+    install_log=/tmp/nyx-tool-install.log
+    if ! timeout 240 nyx-llm install "$tool" > "$install_log" 2>&1; then
+        cat "$install_log" >&2
+        exit 1
+    fi
+    cat "$install_log"
+    if grep -F '.nyx-install-' "$install_log"; then
+        echo "Installation displayed a temporary directory" >&2
+        exit 1
+    fi
+    test -x "$HOME/.local/bin/$tool"
     timeout 15 nyx-llm install "$tool"
     timeout 240 nyx-llm update "$tool"
-    case "$tool" in nyxid) ;; *) NYX_VENDOR_TOOL="$tool" timeout 100 /opt/checks/vendor_journey --ignored --exact official_client_request --nocapture ;; esac
+    case "$tool" in
+        nyxid) continue ;;
+        codex) profile=/tmp/nyx-profile.toml; printf '# Session-only Codex profile\n' > "$profile" ;;
+        claude|agy) profile=/tmp/nyx-profile.json; printf '{}\n' > "$profile" ;;
+    esac
+    nyx-llm profile import "$tool" smoke "$profile"
+    version=$(timeout 20 nyx-llm profile run "$tool" smoke --version)
+    printf '%s\n' "$version" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+'
+    printf '%s profile launched: %s\n' "$tool" "$version"
+    NYX_VENDOR_TOOL="$tool" timeout 100 /opt/checks/vendor_journey --ignored --exact official_client_request --nocapture
 done
 NYX_ACCEPTANCE_BIN=/usr/local/bin/nyx-llm timeout 150 /opt/checks/identity_journey --ignored --nocapture
 sha256sum --check /tmp/production-files.sha256

@@ -1,12 +1,13 @@
-use crate::state::{Store, Tool, mkdir};
-use anyhow::{Context, Result, ensure};
+use crate::state::{Store, Tool, mkdir, now, read, write};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
-    env, fs, io,
-    os::unix::fs::{PermissionsExt, symlink},
+    env, fs,
+    os::unix::fs::{MetadataExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-use tempfile::{Builder, NamedTempFile};
+use tempfile::Builder;
 
 pub fn isolated(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Result<Command> {
     mkdir(home)?;
@@ -36,10 +37,8 @@ pub fn isolated(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Result<Com
         .env("SHELL", "/bin/bash")
         .env(
             "PATH",
-            format!(
-                "{}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                home.display()
-            ),
+            env::var_os("PATH")
+                .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into()),
         )
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
@@ -48,104 +47,197 @@ pub fn isolated(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Result<Com
     Ok(cmd)
 }
 pub struct Installations {
-    pub managed: Option<PathBuf>,
-    on_path: Option<PathBuf>,
+    executable: Option<PathBuf>,
+    on_path: bool,
+    receipt_matches: bool,
 }
 
 impl Installations {
+    pub fn available(&self) -> bool {
+        self.executable.is_some()
+    }
+
+    pub fn can_update(&self) -> bool {
+        self.receipt_matches
+    }
+
     pub fn status(&self) -> &'static str {
-        match (&self.on_path, &self.managed) {
-            (Some(_), Some(_)) => "On PATH and managed",
-            (Some(_), None) => "On PATH",
-            (None, Some(_)) => "Managed",
-            (None, None) => "Not installed",
+        if self.on_path {
+            "Installed"
+        } else if self.available() {
+            "User installation"
+        } else {
+            "Not installed"
         }
     }
 
     pub fn locations(&self) -> impl Iterator<Item = String> + '_ {
-        [("PATH", &self.on_path), ("Managed", &self.managed)]
-            .into_iter()
-            .filter_map(|(label, path)| {
-                path.as_ref()
-                    .map(|p| format!("{label}  {}", p.to_string_lossy().escape_debug()))
-            })
+        let label = if self.on_path { "PATH" } else { "User bin" };
+        self.executable
+            .iter()
+            .map(move |p| format!("{label}  {}", p.to_string_lossy().escape_debug()))
     }
 }
 
-fn path_binary(tool: Tool) -> Option<PathBuf> {
+fn executable(path: &Path) -> bool {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    path.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0
+}
 
-    env::split_paths(&env::var_os("PATH")?).find_map(|dir| {
-        let path = std::path::absolute(dir.join(tool.name())).ok()?;
-        if !path.is_file() {
-            return None;
-        }
-        let name = CString::new(path.as_os_str().as_bytes()).ok()?;
-        // POSIX access follows symlinks and checks this user's execute permission.
-        (unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0).then_some(path)
-    })
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    ctime: (i64, i64),
+    installed_at: u64,
+}
+
+impl Receipt {
+    fn for_file(path: &Path) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let info = fs::metadata(&path)?;
+        Ok(Self {
+            path,
+            device: info.dev(),
+            inode: info.ino(),
+            ctime: (info.ctime(), info.ctime_nsec()),
+            installed_at: now(),
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        Self::for_file(path).is_ok_and(|other| {
+            self.path == other.path
+                && self.device == other.device
+                && self.inode == other.inode
+                && self.ctime == other.ctime
+        })
+    }
+}
+
+fn user_home() -> Result<PathBuf> {
+    let home = PathBuf::from(env::var_os("HOME").context("HOME is missing")?);
+    ensure!(home.is_absolute(), "HOME must be an absolute path");
+    Ok(home)
+}
+
+fn user_bin(tool: Tool) -> Result<PathBuf> {
+    Ok(user_home()?.join(".local/bin").join(tool.name()))
 }
 
 impl Store {
+    fn resolve(&self, tool: Tool) -> (Option<PathBuf>, bool) {
+        let retired = self.dir(tool).join("versions");
+        let usable = |path: &Path| {
+            executable(path) && path.canonicalize().is_ok_and(|p| !p.starts_with(&retired))
+        };
+        let on_path = env::var_os("PATH").and_then(|dirs| {
+            env::split_paths(&dirs)
+                .filter_map(|dir| std::path::absolute(dir.join(tool.name())).ok())
+                .find(|path| usable(path))
+        });
+        if on_path.is_some() {
+            return (on_path, true);
+        }
+        (user_bin(tool).ok().filter(|p| usable(p)), false)
+    }
+
+    fn receipt(&self, tool: Tool) -> Result<Option<Receipt>> {
+        read(&self.dir(tool).join("user-install.json"))
+    }
+
     pub fn installations(&self, tool: Tool) -> Installations {
+        let (executable, on_path) = self.resolve(tool);
+        let receipt_matches = executable.as_ref().is_some_and(|path| {
+            user_bin(tool).is_ok_and(|p| p == *path)
+                && self
+                    .receipt(tool)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.matches(path))
+        });
         Installations {
-            managed: self.binary(tool).ok(),
-            on_path: path_binary(tool),
+            executable,
+            on_path,
+            receipt_matches,
         }
     }
 
-    pub fn binary(&self, t: Tool) -> Result<PathBuf> {
-        let root = self.dir(t).join("versions");
-        let build = root
-            .join("active")
-            .canonicalize()
-            .with_context(|| format!("Install {} first", t.label()))?;
-        ensure!(build.parent() == Some(root.as_path()), "Invalid tool installation directory");
-        for bin in [".local/bin", "bin", ".cargo/bin"] {
-            let path = build.join(bin).join(t.name());
-            if let Ok(p) = path.canonicalize()
-                && p.starts_with(&build)
-                && p.is_file()
-                && p.metadata()?.permissions().mode() & 0o111 != 0
-            {
-                return Ok(p);
+    pub fn binary(&self, tool: Tool) -> Result<PathBuf> {
+        self.resolve(tool)
+            .0
+            .with_context(|| format!("Install {} first", tool.label()))
+    }
+
+    pub fn install(&self, tool: Tool, update: bool) -> Result<()> {
+        let _lock = self.lock(tool)?;
+        let current = self.installations(tool);
+        if current.available() {
+            if !update {
+                return Ok(());
             }
+            ensure!(
+                current.can_update(),
+                "Update {} with the installer or package manager that provided {}",
+                tool.label(),
+                current.executable.unwrap().display()
+            );
         }
-        anyhow::bail!("The {} installation is missing its executable", t.label())
+        self.install_locked(tool)
     }
-    pub fn install(&self, t: Tool, update: bool) -> Result<()> {
-        let _lock = self.lock(t)?;
-        if !update && self.binary(t).is_ok() {
+
+    fn due(&self, tool: Tool) -> Result<bool> {
+        Ok(self.settings(tool)?.auto_update
+            && self.receipt(tool)?.is_some_and(|r| {
+                now().saturating_sub(r.installed_at) >= 86400
+                    && user_bin(tool).ok().is_some_and(|target| {
+                        self.resolve(tool).0.as_ref() == Some(&target) && r.matches(&target)
+                    })
+            }))
+    }
+
+    pub fn update_due(&self, tool: Tool) -> Result<()> {
+        if !self.due(tool)? {
             return Ok(());
         }
-        self.install_locked(t)
-    }
-    fn due(&self, t: Tool) -> Result<bool> {
-        if !self.settings(t)?.auto_update {
-            return Ok(false);
-        }
-        match fs::symlink_metadata(self.dir(t).join("versions/active")) {
-            Ok(link) => Ok(link.modified()?.elapsed().unwrap_or_default().as_secs() >= 86400),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error.into()),
-        }
-    }
-    pub fn update_due(&self, t: Tool) -> Result<()> {
-        if !self.due(t)? {
-            return Ok(());
-        }
-        let _lock = self.lock(t)?;
-        if self.due(t)? {
-            self.install_locked(t)?
+        let _lock = self.lock(tool)?;
+        if self.due(tool)?
+            && let Err(e) = self.install_locked(tool)
+        {
+            eprintln!(
+                "Could not update {}: {e:#}. Continuing with the installed version.",
+                tool.label()
+            );
         }
         Ok(())
     }
-    fn install_locked(&self, t: Tool) -> Result<()> {
-        let root = self.dir(t).join("versions");
-        mkdir(&root)?;
-        let stage = Builder::new().prefix("release-").tempdir_in(&root)?;
+
+    fn install_locked(&self, tool: Tool) -> Result<()> {
+        let target = user_bin(tool)?;
+        let previous = self.receipt(tool)?;
+        let before = match fs::symlink_metadata(&target) {
+            Ok(info) => {
+                ensure!(
+                    previous.as_ref().is_some_and(|r| r.matches(&target)),
+                    "Existing file at {} belongs to another installation",
+                    target.display()
+                );
+                Some(info)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let bin_dir = target.parent().context("Missing user bin directory")?;
+        mkdir(bin_dir)?;
+        // Keep installer shell/profile setup temporary. Only the verified executable
+        // and packages needed by its upstream distribution go into shared locations.
+        let stage = Builder::new().prefix(".nyx-install-").tempdir_in(bin_dir)?;
         let home = stage.path();
-        let (url, shell) = match t {
+        let (url, shell) = match tool {
             Tool::Nyxid => (
                 "https://raw.githubusercontent.com/ChronoAIProject/NyxID/v0.78.0/skills/nyxid/scripts/install.sh",
                 "bash",
@@ -154,9 +246,8 @@ impl Store {
             Tool::Claude => ("https://claude.ai/install.sh", "bash"),
             Tool::Agy => ("https://antigravity.google/cli/install.sh", "bash"),
         };
-        let mut script = NamedTempFile::new_in(home)?;
-        let mut download = isolated("curl", home)?;
-        let status = download
+        let script = home.join("install.sh");
+        let status = isolated("curl", home)?
             .args([
                 "--fail",
                 "--show-error",
@@ -172,52 +263,109 @@ impl Store {
                 "180",
                 "--output",
             ])
-            .arg(script.path())
+            .arg(&script)
             .arg(url)
             .current_dir(home)
             .status()?;
-        ensure!(status.success(), "Failed to download the {} installer ({status})", t.label());
-        io::Write::flush(&mut script)?;
-        let status = isolated(shell, home)?
-            .arg(script.path())
+        ensure!(
+            status.success(),
+            "Failed to download the {} installer ({status})",
+            tool.label()
+        );
+
+        let mut installer = isolated(shell, home)?;
+        let real_home = user_home()?;
+        match tool {
+            // Codex needs its package's sibling resource binaries and NyxID uses
+            // its versioned distribution. Let their installers own those layouts.
+            Tool::Codex => {
+                installer.env(
+                    "CODEX_HOME",
+                    env::var_os("CODEX_HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| real_home.join(".codex")),
+                );
+            }
+            Tool::Nyxid => {
+                installer.env(
+                    "NYXID_INSTALL_ROOT",
+                    real_home.join(".local/share/nyxid/versions"),
+                );
+            }
+            Tool::Claude | Tool::Agy => {}
+        }
+        // Installers print shell setup advice containing the temporary staging
+        // directory. Present the final user path on success and keep diagnostics
+        // for a failed installation.
+        let output = installer
+            .arg(&script)
             .env("CODEX_NON_INTERACTIVE", "1")
             .env("CI", "1")
             .current_dir(home)
             .stdin(Stdio::null())
-            .status()?;
-        ensure!(status.success(), "Failed to install {} ({status})", t.label());
-        drop(script);
-        let candidate = [".local/bin", "bin", ".cargo/bin"]
-            .iter()
-            .find_map(|d| {
-                let path = fs::canonicalize(home.join(d).join(t.name())).ok()?;
-                (path.starts_with(home) && path.is_file()).then_some(path)
-            })
-            .context("The official installer did not create an executable in the app directory")?;
+            .output()?;
         ensure!(
-            isolated(&candidate, home)?
-                .arg("--version")
-                .current_dir(home)
-                .stdin(Stdio::null())
-                .status()?
-                .success(),
-            "The new version could not start"
+            output.status.success(),
+            "Failed to install {} ({}): {}{}",
+            tool.label(),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
-        let temp_link = home.join(".activate");
-        symlink(home.file_name().unwrap(), &temp_link)?;
-        let previous = root.join("active").canonicalize().ok();
-        fs::rename(&temp_link, root.join("active"))?;
-        let _ = stage.keep();
-        fs::File::open(&root)?.sync_all()?;
-        // A launch holds a shared lock for the lifetime of its process.
-        if let Some(old) = previous
-            && old.parent() == Some(root.as_path())
-            && old
-                .file_name()
-                .is_some_and(|p| p.to_string_lossy().starts_with("release-"))
-        {
-            fs::remove_dir_all(old)?;
+
+        let candidate = home.join(".local/bin").join(tool.name());
+        ensure!(
+            executable(&candidate),
+            "The installer did not produce {}",
+            candidate.display()
+        );
+        let status = isolated(&candidate, home)?
+            .arg("--version")
+            .current_dir(home)
+            .stdin(Stdio::null())
+            .status()?;
+        ensure!(status.success(), "The new version could not start");
+
+        let publish = home.join("publish");
+        let actual = candidate.canonicalize()?;
+        if actual.starts_with(home) {
+            fs::rename(actual, &publish)?;
+        } else {
+            // These official installers link to the user's versioned packages.
+            // Preserve an upstream 'current' link so vendor updates take effect.
+            let link = fs::read_link(&candidate)?;
+            symlink(if link.is_absolute() { link } else { actual }, &publish)?;
         }
+        if let Some(before) = before {
+            // A vendor may have updated its own backing package. Compare the
+            // visible entry itself before replacing it, including symlinks.
+            let after = target.symlink_metadata()?;
+            ensure!(
+                (
+                    before.dev(),
+                    before.ino(),
+                    before.ctime(),
+                    before.ctime_nsec()
+                ) == (after.dev(), after.ino(), after.ctime(), after.ctime_nsec()),
+                "Installation changed during update at {}",
+                target.display()
+            );
+            fs::rename(&publish, &target)?;
+        } else if publish.is_symlink() {
+            symlink(fs::read_link(&publish)?, &target)?;
+        } else if let Err(e) = fs::hard_link(&publish, &target) {
+            bail!(
+                "Could not activate {} at {}: {e}",
+                tool.label(),
+                target.display()
+            );
+        }
+        // Removing the staging hard link can change the final inode's ctime.
+        drop(stage);
+        write(
+            &self.dir(tool).join("user-install.json"),
+            &Receipt::for_file(&target)?,
+        )?;
         Ok(())
     }
 }
@@ -225,44 +373,40 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn active_release_cannot_resolve_to_an_external_executable() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let store = Store(directory.path().join("state"));
-        let versions = store.dir(Tool::Codex).join("versions");
-        let release = versions.join("release-test");
-        let bin = release.join("bin/codex");
-        mkdir(bin.parent().unwrap())?;
-        let external = directory.path().join("production-codex");
-        fs::write(&external, b"production")?;
-        fs::set_permissions(&external, fs::Permissions::from_mode(0o700))?;
-        symlink(&external, &bin)?;
-        symlink("release-test", versions.join("active"))?;
-        assert!(store.binary(Tool::Codex).is_err());
-        assert_eq!(fs::read(&external)?, b"production");
+    fn user_install_receipt_rejects_replacement_from_another_channel() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("codex");
+        fs::write(&path, "first")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        let receipt = Receipt::for_file(&path)?;
+        assert!(executable(&path));
+        assert!(receipt.matches(&path));
+        let other = home.path().join("replacement");
+        fs::write(&other, "other")?;
+        fs::rename(&other, &path)?;
+        assert!(!executable(&path));
+        assert!(!receipt.matches(&path));
         Ok(())
     }
 
     #[test]
-    fn installer_environment_and_update_policy_are_private() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let store = Store(directory.path().join("state"));
-        let tool = Tool::Claude;
-        let generation = store.dir(tool).join("versions/release-test");
-        let command = isolated("unused-mock", &generation)?;
-        let vars: std::collections::HashMap<_, _> = command
-            .get_envs()
-            .filter_map(|(k, v)| Some((k.to_str()?, v?.to_owned())))
-            .collect();
-        assert_eq!(vars["HOME"], generation.as_os_str());
-        assert!(!vars.contains_key("NYXID_TOKEN"));
-        assert!(!vars.contains_key("CODEX_HOME"));
-        assert!(!store.due(tool)?);
-        store.auto(tool, true)?;
-        assert!(store.due(tool)?);
-        symlink("release-test", generation.parent().unwrap().join("active"))?;
-        assert!(!store.due(tool)?);
+    fn isolated_commands_preserve_path_for_external_tool_dependencies() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let command = isolated("mock-vendor", home.path())?;
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs[std::ffi::OsStr::new("HOME")],
+            Some(home.path().as_os_str())
+        );
+        assert_eq!(
+            envs[std::ffi::OsStr::new("PATH")],
+            env::var_os("PATH").as_deref()
+        );
+        assert!(!envs.contains_key(std::ffi::OsStr::new("NYXID_TOKEN")));
+        assert!(!envs.contains_key(std::ffi::OsStr::new("CODEX_HOME")));
         Ok(())
     }
 }
