@@ -1,5 +1,6 @@
 mod launch;
 mod nyx;
+mod profiles;
 mod state;
 mod tools;
 mod ui;
@@ -14,7 +15,7 @@ use std::io::{self, IsTerminal, Write};
 #[command(
     name = "nyx-llm",
     version,
-    about = "Manage private AI clients with NyxID. Run without arguments to open the terminal interface."
+    about = "Manage CLI installations, configuration profiles and NyxID connections. Run without arguments to open the terminal interface."
 )]
 struct App {
     #[command(subcommand)]
@@ -29,12 +30,12 @@ enum Switch {
 enum Action {
     /// Open the full-screen terminal interface
     Tui,
-    /// Show PATH and managed installation paths and selected models
+    /// Show detected CLI locations and selected models
     Status,
-    /// Install a private copy of a tool
+    /// Install a missing CLI for the current user
     Install { tool: Tool },
-    /// Download and activate a new private version of a tool
-    Update { tool: Tool },
+    /// Update nyx-llm (native installer) or a CLI it installed for this user
+    Update { tool: Option<Tool> },
     /// Turn update checks before launch on or off
     AutoUpdate { tool: Tool, setting: Switch },
     /// Set the NyxID deployment URL
@@ -75,13 +76,18 @@ enum Action {
         #[arg(long)]
         model: String,
     },
-    /// List saved configurations available to restore
+    /// Back up, switch or temporarily run native client settings
+    Profile {
+        #[command(subcommand)]
+        command: Profile,
+    },
+    /// List saved NyxID model selections available to restore
     History {
         tool: Tool,
         #[arg(long)]
         json: bool,
     },
-    /// Restore a saved configuration
+    /// Restore a saved NyxID connection and model
     Restore { tool: Tool, snapshot: String },
     /// Launch the vendor client and pass through the remaining arguments
     Run {
@@ -89,6 +95,52 @@ enum Action {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum Profile {
+    /// Save the current user configuration under a new name
+    Backup { tool: Tool, name: String },
+    /// Save a configuration from a TOML (Codex) or JSON (Claude/agy) file
+    Import { tool: Tool, name: String, file: std::path::PathBuf },
+    /// List saved profiles and automatic backups
+    List { tool: Tool },
+    /// Back up current settings and apply a saved profile globally
+    #[command(visible_alias = "restore")]
+    Apply { tool: Tool, name: String },
+    /// Launch the installed CLI with this profile for one session
+    Run {
+        tool: Tool,
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<String>,
+    },
+}
+
+fn profile(store: &Store, command: Profile) -> Result<i32> {
+    match command {
+        Profile::Backup { tool, name } => {
+            store.backup_profile(tool, &name)?;
+            println!("Saved profile {name}");
+        }
+        Profile::Import { tool, name, file } => {
+            store.import_profile(tool, &name, &file)?;
+            println!("Imported profile {name}");
+        }
+        Profile::List { tool } => {
+            for name in store.profiles(tool)? {
+                println!("{name}");
+            }
+        }
+        Profile::Apply { tool, name } => {
+            let backup = store.apply_profile(tool, &name)?;
+            println!("Applied {name}. Previous configuration: {backup}");
+        }
+        Profile::Run { tool, name, arguments } => {
+            return launch::run_profile(store, tool, &name, &arguments);
+        }
+    }
+    Ok(0)
 }
 
 fn execute(action: Option<Action>) -> Result<i32> {
@@ -99,6 +151,7 @@ fn execute(action: Option<Action>) -> Result<i32> {
     }
     let store = Store::open()?;
     match action.unwrap_or(Action::Tui) {
+        Action::Profile { command } => return profile(&store, command),
         Action::Tui => {
             ensure!(
                 io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -110,13 +163,15 @@ fn execute(action: Option<Action>) -> Result<i32> {
             for t in Tool::ALL {
                 let s = store.settings(t)?;
                 let installations = store.installations(t);
-                println!(
-                    "{}  {}  {}  Managed auto-update {}",
-                    t.label(),
-                    installations.status(),
-                    s.current.map(|r| r.selection.model).unwrap_or_default(),
-                    if s.auto_update { "on" } else { "off" }
-                );
+                println!("{}  {}", t.label(), installations.status());
+                if let Some(current) = s.current {
+                    println!("  Model: {}", current.selection.model);
+                }
+                if installations.can_update() {
+                    println!("  Auto-update: {}", if s.auto_update { "on" } else { "off" });
+                } else if installations.available() {
+                    println!("  Updates: original installer or package manager");
+                }
                 for location in installations.locations() {
                     println!("  {location}");
                 }
@@ -124,13 +179,22 @@ fn execute(action: Option<Action>) -> Result<i32> {
         }
         Action::Install { tool } => {
             store.install(tool, false)?;
-            println!("Installed {}", tool.label())
+            println!("Using {} at {}", tool.label(), store.binary(tool)?.display())
         }
-        Action::Update { tool } => {
+        Action::Update { tool: None } => anyhow::bail!(
+            "Use the native install script to update nyx-llm, or rebuild your Docker installation"
+        ),
+        Action::Update { tool: Some(tool) } => {
             store.install(tool, true)?;
             println!("Updated {}", tool.label())
         }
-        Action::AutoUpdate { tool, setting } => store.auto(tool, matches!(setting, Switch::On))?,
+        Action::AutoUpdate { tool, setting } => {
+            if matches!(setting, Switch::On) {
+                ensure!(store.installations(tool).can_update(),
+                    "Auto-update is available for tools installed by nyx-llm for this user");
+            }
+            store.auto(tool, matches!(setting, Switch::On))?;
+        }
         Action::Instance { url } => nyx::set_base(&store, &url)?,
         Action::Login { no_wait } => {
             let nyx = Nyx::new(&store)?;

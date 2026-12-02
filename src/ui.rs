@@ -24,6 +24,7 @@ use ratatui::{
 };
 use std::{
     io::{self, Stdout},
+    path::PathBuf,
     process::{Command, Stdio},
     rc::Rc,
 };
@@ -51,6 +52,14 @@ enum Action {
     History(Tool),
     Restore(Tool, String),
     Launch(Tool),
+    Profiles(Tool),
+    Backup(Tool),
+    Import(Tool),
+    NameImport(Tool, String),
+    SaveProfile(Tool, Option<PathBuf>, String),
+    Profile(Tool, String),
+    ApplyProfile(Tool, String),
+    LaunchProfile(Tool, String),
     Auto(Tool, bool),
     Deployment,
     SetBase(String),
@@ -67,6 +76,8 @@ struct Item {
 enum Field {
     Model(Tool, Rc<Service>),
     Base,
+    ImportPath(Tool),
+    ProfileName(Tool, Option<PathBuf>),
 }
 
 struct Page {
@@ -152,6 +163,10 @@ impl Page {
                     let value = value.trim().to_owned();
                     return Some(match field {
                         Field::Base => Action::SetBase(value),
+                        Field::ImportPath(tool) => Action::NameImport(*tool, value),
+                        Field::ProfileName(tool, path) => {
+                            Action::SaveProfile(*tool, path.clone(), value)
+                        }
                         Field::Model(tool, service) => {
                             Action::Select(*tool, service.clone(), value)
                         }
@@ -209,7 +224,7 @@ fn home(store: &Store) -> Page {
 fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     let settings = store.settings(tool)?;
     let installations = store.installations(tool);
-    let installed = installations.managed.is_some();
+    let installed = installations.available();
     let model = settings.current.as_ref().map(|r| &r.selection);
     let mut intro = if tool == Tool::Nyxid {
         format!("Deployment: {}", visible(Nyx::new(store)?.base.as_str()))
@@ -220,24 +235,20 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             visible(&selection.model)
         )
     } else {
-        "Sign in to NyxID in your browser, then select a connection and model.".into()
+        "Choose a NyxID model or manage this client's configuration profiles.".into()
     };
     for location in installations.locations() {
         intro.push('\n');
         intro.push_str(&location);
     }
+    if installed && !installations.can_update() {
+        intro.push_str("\nUse the original installer or package manager to update this tool.");
+    }
     let mut page = Page::new(tool.label(), intro);
     if !installed {
         page.item(
-            format!("Install {} for this app", tool.label()),
-            format!(
-                "Install the official release in {} for use by this app.",
-                store
-                    .dir(tool)
-                    .join("versions")
-                    .to_string_lossy()
-                    .escape_debug()
-            ),
+            format!("Install {} for this user", tool.label()),
+            "Install the official release for your user account so it can also be used from the terminal.",
             Action::Install(tool, false),
         );
     }
@@ -277,6 +288,11 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             Action::Configure(tool),
         );
         page.item(
+            "Configuration profiles",
+            "Back up the global settings file, import another file, or use a saved profile.",
+            Action::Profiles(tool),
+        );
+        page.item(
             "Device sign-in",
             "Approve access in your browser, then select a connection.",
             Action::Login(tool),
@@ -287,23 +303,19 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             Action::History(tool),
         );
     }
-    if installed {
+    if installations.can_update() {
         page.item(
-            format!("Update {}", tool.label()),
-            "Download and verify the official release, then activate it.",
+            format!("Update {} for this user", tool.label()),
+            "Update the shared executable that this app installed for your user account.",
             Action::Install(tool, true),
         );
+        let state = if settings.auto_update { "on" } else { "off" };
+        page.item(
+            format!("Auto-update  ·  {state}"),
+            "Check for updates to this user installation when the tool launches.",
+            Action::Auto(tool, !settings.auto_update),
+        );
     }
-    let state = if settings.auto_update {
-        "on"
-    } else {
-        "off"
-    };
-    page.item(
-        format!("Managed auto-update  ·  {state}"),
-        "Turn scheduled update checks at launch on or off.",
-        Action::Auto(tool, !settings.auto_update),
-    );
     Ok(page)
 }
 
@@ -395,6 +407,55 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
     Ok(page)
 }
 
+fn profiles_page(store: &Store, tool: Tool, focus: Option<&str>) -> Result<Page> {
+    let names = store.profiles(tool)?;
+    let intro = if names.is_empty() {
+        "No saved profiles yet. Back up your current global configuration or import a settings file."
+    } else {
+        "Select a saved profile to use it for one launch or restore it as the global configuration."
+    };
+    let mut page = Page::new(format!("{} · Configuration profiles", tool.label()), intro);
+    page.item(
+        "Back up current configuration",
+        "Save the current user's settings file, including whether it exists.",
+        Action::Backup(tool),
+    );
+    page.item(
+        "Import a configuration file",
+        "Copy a settings file into a named profile.",
+        Action::Import(tool),
+    );
+    for name in names {
+        if focus == Some(name.as_str()) {
+            page.selected = page.items.len();
+        }
+        page.item(
+            visible(&name),
+            "Use or restore this saved profile.",
+            Action::Profile(tool, name),
+        );
+    }
+    Ok(page)
+}
+
+fn profile_page(store: &Store, tool: Tool, name: String) -> Page {
+    let mut page = Page::new(
+        format!("{} · {}", tool.label(), visible(&name)),
+        "Applying this profile changes the global settings file. The app first saves the current settings as a recovery profile.",
+    );
+    if store.installations(tool).available() {
+        page.item("Launch once with this profile",
+            "Start the client with these settings for this session. Your global configuration stays in place.",
+            Action::LaunchProfile(tool, name.clone()));
+    }
+    page.item(
+        "Apply to global configuration",
+        "Back up the current settings, then switch the global settings file to this profile.",
+        Action::ApplyProfile(tool, name),
+    );
+    page
+}
+
 struct App {
     pages: Vec<Page>,
     feedback: String,
@@ -421,6 +482,12 @@ impl App {
         let mut root = home(store);
         root.selected = Tool::ALL.iter().position(|t| *t == tool).unwrap_or(0);
         self.pages = vec![root, tool_page(store, tool)?];
+        Ok(())
+    }
+    fn show_profiles(&mut self, store: &Store, tool: Tool, focus: Option<&str>) -> Result<()> {
+        let page = profiles_page(store, tool, focus)?;
+        self.reset_tool(store, tool)?;
+        self.pages.push(page);
         Ok(())
     }
     fn message(&mut self, message: impl Into<String>, failed: bool) {
@@ -574,6 +641,8 @@ fn render(frame: &mut Frame, app: &App) {
     );
     let keys = if page.qr.is_some() {
         "Enter / Esc back     q quit"
+    } else if matches!(&page.input, Some((Field::ImportPath(_), _))) {
+        "Enter next  Esc back  Ctrl-U clear"
     } else if page.input.is_some() {
         "Enter save  Esc back  Ctrl-U clear"
     } else if body.width < 45 {
@@ -731,7 +800,7 @@ fn busy(action: &Action) -> Option<&'static str> {
         Action::Models(..) => Some("Loading models for this connection…"),
         Action::Verify | Action::Logout => Some("Checking account status…"),
         Action::Browse(..) => Some("Opening the browser…"),
-        Action::Launch(_) => Some("Starting the client…"),
+        Action::Launch(_) | Action::LaunchProfile(..) => Some("Starting the client…"),
         _ => None,
     }
 }
@@ -888,6 +957,73 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 status != 0,
             );
         }
+        Action::Profiles(tool) => app.pages.push(profiles_page(store, tool, None)?),
+        Action::Backup(tool) => app.pages.push(Page::form(
+            "Back up current configuration",
+            "Enter a new name for this backup.",
+            Field::ProfileName(tool, None),
+            String::new(),
+        )),
+        Action::Import(tool) => {
+            let filename = if tool == Tool::Codex {
+                "config.toml"
+            } else {
+                "settings.json"
+            };
+            app.pages.push(Page::form(
+                "Import a configuration file",
+                &format!("Enter the path to a {} file or a backup of it, then press Enter to name this profile.", filename),
+                Field::ImportPath(tool), String::new()));
+        }
+        Action::NameImport(tool, value) => {
+            ensure!(!value.is_empty(), "Enter the path to the settings file.");
+            let path = match value.strip_prefix("~/") {
+                Some(rest) => {
+                    PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(rest)
+                }
+                None => PathBuf::from(value),
+            };
+            let intro = format!(
+                "Importing {}. Enter a new profile name.",
+                path.to_string_lossy().escape_debug()
+            );
+            app.pages.push(Page::form(
+                "Name imported profile",
+                &intro,
+                Field::ProfileName(tool, Some(path)),
+                String::new(),
+            ));
+        }
+        Action::SaveProfile(tool, path, name) => {
+            ensure!(!name.is_empty(), "Enter a profile name.");
+            if let Some(path) = path {
+                store.import_profile(tool, &name, &path)?;
+            } else {
+                store.backup_profile(tool, &name)?;
+            }
+            app.show_profiles(store, tool, Some(&name))?;
+            app.message(format!("Saved profile {}.", visible(name)), false);
+        }
+        Action::Profile(tool, name) => app.pages.push(profile_page(store, tool, name)),
+        Action::ApplyProfile(tool, name) => {
+            let backup = store.apply_profile(tool, &name)?;
+            app.show_profiles(store, tool, Some(&backup))?;
+            app.message(
+                format!(
+                    "Applied {} globally. To undo, apply {}.",
+                    visible(name),
+                    visible(backup)
+                ),
+                false,
+            );
+        }
+        Action::LaunchProfile(tool, name) => {
+            let status = screen.handoff(|| launch::run_profile(store, tool, &name, &[]))?;
+            app.message(
+                format!("{} exited with status {status}.", tool.label()),
+                status != 0,
+            );
+        }
         Action::Auto(tool, on) => {
             store.auto(tool, on)?;
             app.reset_tool(store, tool)?;
@@ -1003,6 +1139,49 @@ mod tests {
         page.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert!(matches!(page.key(press(KeyCode::Enter)),Some(Action::SetBase(s)) if s.is_empty()));
         assert_eq!(visible("ID\u{1b}\n"), "ID");
+    }
+
+    #[test]
+    fn imported_profile_keeps_its_source_and_name_through_both_fields() {
+        let path = "files/my settings.json";
+        let mut path_page = Page::form("Import", "", Field::ImportPath(Tool::Claude), path.into());
+        assert!(matches!(path_page.key(press(KeyCode::Enter)),
+            Some(Action::NameImport(Tool::Claude, value)) if value == path));
+        let mut name_page = Page::form(
+            "Name",
+            "",
+            Field::ProfileName(Tool::Claude, Some(path.into())),
+            "Home office".into(),
+        );
+        assert!(matches!(name_page.key(press(KeyCode::Enter)),
+            Some(Action::SaveProfile(Tool::Claude, Some(source), name)) if source == PathBuf::from(path) && name == "Home office"));
+        let mut backup = Page::form(
+            "Backup",
+            "",
+            Field::ProfileName(Tool::Codex, None),
+            "Original".into(),
+        );
+        assert!(
+            matches!(backup.key(press(KeyCode::Enter)), Some(Action::SaveProfile(Tool::Codex, None, name)) if name == "Original")
+        );
+    }
+
+    #[test]
+    fn newly_saved_profile_is_selected_and_can_be_applied() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store(dir.path().join("state"));
+        let source = dir.path().join("example.toml");
+        std::fs::write(&source, "model = 'sample'\n")?;
+        store.import_profile(Tool::Codex, "Work", &source)?;
+        let mut page = profiles_page(&store, Tool::Codex, Some("Work"))?;
+        assert!(matches!(page.key(press(KeyCode::Enter)),
+            Some(Action::Profile(Tool::Codex, name)) if name == "Work"));
+        let mut details = profile_page(&store, Tool::Codex, "Work".into());
+        details.key(press(KeyCode::End));
+        assert!(matches!(details.key(press(KeyCode::Enter)),
+            Some(Action::ApplyProfile(Tool::Codex, name)) if name == "Work"));
+        assert!(details.intro.contains("recovery profile"));
+        Ok(())
     }
 
     #[test]
