@@ -467,7 +467,9 @@ fn saved_native_profile_runs_with_the_path_executable_without_changing_global_se
         .env("NYX_TEST_CWD", root)
         .current_dir(root).args(["profile", "run", "codex", "alternate", "--exact", CASE]).output()?;
     ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    assert!(!std::path::Path::new(&fs::read_to_string(session_path)?).exists());
+    let session_home = std::path::PathBuf::from(fs::read_to_string(session_path)?);
+    assert_eq!(session_home.parent(), Some(root.join(".config/nyx-llm-cli/rust-v1/codex").as_path()));
+    assert!(!session_home.exists());
     assert_eq!(fs::read_to_string(&global)?, original);
     f.call(&["profile", "apply", "codex", "alternate"])?;
     assert_eq!(fs::read_to_string(&global)?, other);
