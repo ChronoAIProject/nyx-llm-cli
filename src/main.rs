@@ -40,20 +40,20 @@ enum Action {
     /// Update nyx-llm (native installer) or a CLI it installed for this user
     Update {
         tool: Option<Tool>,
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
     },
     /// Turn update checks before launch on or off
     AutoUpdate {
         tool: Tool,
         setting: Switch,
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
     },
     /// Set the NyxID deployment URL
     Instance {
         url: String,
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
     },
     /// Sign in by approving a device code in your browser
@@ -65,7 +65,7 @@ enum Action {
     Resume,
     /// Sign out of this app's NyxID session
     Logout {
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
     },
     /// Create a provider connection and print its authorization URL
@@ -89,7 +89,7 @@ enum Action {
     },
     /// Save the connection and model for a client
     Configure {
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
         tool: Tool,
         #[arg(long)]
@@ -99,7 +99,7 @@ enum Action {
     },
     /// Back up, switch or temporarily run native client settings
     Profile {
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
         #[command(subcommand)]
         command: Profile,
@@ -114,7 +114,7 @@ enum Action {
     Restore {
         tool: Tool,
         snapshot: String,
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
     },
     /// Launch the vendor client and pass through the remaining arguments
@@ -143,7 +143,7 @@ enum Profile {
     Apply {
         tool: Tool,
         name: String,
-        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        #[arg(long = "yes", short = 'y', help = "Confirm the change without prompting")]
         confirmed: bool,
     },
     /// Launch the installed CLI with this profile for one session
