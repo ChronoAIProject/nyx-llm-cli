@@ -18,7 +18,13 @@ for tool in nyxid codex claude agy; do
     test "$(cat "$blocker")" = "existing file for $tool"
     rm "$blocker"
     install_log=/tmp/nyx-tool-install.log
-    if ! timeout 240 nyx-llm install "$tool" > "$install_log" 2>&1; then
+    if ! (
+        if [ "$tool" = codex ]; then
+            cd "$HOME"
+            export CODEX_HOME=./.codex
+        fi
+        timeout 240 nyx-llm install "$tool"
+    ) > "$install_log" 2>&1; then
         cat "$install_log" >&2
         exit 1
     fi
@@ -32,8 +38,24 @@ for tool in nyxid codex claude agy; do
     timeout 240 nyx-llm update "$tool"
     case "$tool" in
         nyxid) continue ;;
-        codex) profile=/tmp/nyx-profile.toml; printf '# Session-only Codex profile\n' > "$profile" ;;
-        claude|agy) profile=/tmp/nyx-profile.json; printf '{}\n' > "$profile" ;;
+        codex)
+            profile=/tmp/nyx-profile.toml
+            printf '%s\n' '[mcp_servers.nyx-profile-readback]' 'command = "nyx-profile-marker"' > "$profile"
+            set -- mcp get nyx-profile-readback --json
+            marker=nyx-profile-marker
+            ;;
+        claude)
+            profile=/tmp/nyx-profile.json
+            printf '%s\n' '{"apiKeyHelper":"printf nyx-profile-fixture"}' > "$profile"
+            set -- auth status
+            marker=api_key_helper
+            ;;
+        agy)
+            profile=/tmp/nyx-profile.json
+            printf '%s\n' '{"modelProvider":"gemini","customModelsConfig":{"customModels":{"nyx-profile-readback":{"label":"Nyx Profile Readback","modelName":"gemini-api://models/profile-readback"}}}}' > "$profile"
+            set -- models
+            marker='Nyx Profile Readback'
+            ;;
     esac
     nyx-llm profile import "$tool" smoke "$profile"
     session_log=/tmp/nyx-profile-stderr
@@ -47,6 +69,18 @@ for tool in nyxid codex claude agy; do
     fi
     printf '%s\n' "$version" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+'
     printf '%s profile launched: %s\n' "$tool" "$version"
+    # Query the client's own interpretation of the settings. The global
+    # sentinel files above contain none of these client-specific values.
+    readback=/tmp/nyx-profile-readback
+    if ! GEMINI_API_KEY=docker-fixture GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:1 \
+        timeout 20 nyx-llm profile run "$tool" smoke "$@" > "$readback"; then
+        cat "$readback" >&2
+        exit 1
+    fi
+    if ! grep -F "$marker" "$readback"; then
+        echo "$tool did not report the setting from the selected profile" >&2
+        exit 1
+    fi
     NYX_VENDOR_TOOL="$tool" timeout 100 /opt/checks/vendor_journey --ignored --exact official_client_request --nocapture
 done
 NYX_ACCEPTANCE_BIN=/usr/local/bin/nyx-llm timeout 150 /opt/checks/identity_journey --ignored --nocapture

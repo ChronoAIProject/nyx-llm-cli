@@ -1,4 +1,4 @@
-//! Opt-in Docker acceptance. A real, privately installed vendor CLI must send the
+//! Opt-in Docker acceptance. A real, globally installed vendor CLI must send the
 //! selected model to the fixture through the shipped product's normal entry point.
 #![cfg(target_os = "linux")]
 
@@ -12,16 +12,14 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender},
-    },
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const BIN: &str = "/usr/local/bin/nyx-llm";
+const REPLY: &str = "Nyx fixture reply delivered";
 
 struct Case {
     tool: &'static str,
@@ -59,9 +57,38 @@ impl Case {
     }
 }
 
-enum Event {
-    Delivered,
-    Exit(io::Result<()>),
+fn reply_stream(case: &Case) -> String {
+    let part = json!({"type":"output_text","text":REPLY,"annotations":[]});
+    let message = json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed","content":[part]});
+    let events = match case.tool {
+        "codex" => vec![
+            json!({"type":"response.created","response":{"id":"resp_fixture","object":"response","status":"in_progress","output":[]}}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_fixture","role":"assistant","status":"in_progress","content":[]}}),
+            json!({"type":"response.output_text.delta","item_id":"msg_fixture","output_index":0,"content_index":0,"delta":REPLY}),
+            json!({"type":"response.output_item.done","output_index":0,"item":message}),
+            json!({"type":"response.completed","response":{"id":"resp_fixture","object":"response","status":"completed","model":case.model,"output":[message]}}),
+        ],
+        "claude" => vec![
+            json!({"type":"message_start","message":{"type":"message","id":"msg_fixture","role":"assistant","model":case.model,"content":[],"stop_reason":null,"usage":{"input_tokens":4,"output_tokens":0}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":REPLY}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
+            json!({"type":"message_stop"}),
+        ],
+        "agy" => vec![
+            json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":REPLY}]},"finishReason":"STOP"}],"modelVersion":case.model}),
+        ],
+        _ => unreachable!(),
+    };
+    let mut stream = String::new();
+    for event in events {
+        if let Some(name) = event["type"].as_str() {
+            stream.push_str(&format!("event: {name}\n"));
+        }
+        stream.push_str(&format!("data: {event}\n\n"));
+    }
+    stream
 }
 
 fn respond(req: Request, status: u16, json: Value) {
@@ -79,8 +106,9 @@ struct Fixture<'a> {
 }
 
 impl Fixture<'_> {
-    fn serve(&self, server: &Server, events: Sender<Event>) -> Vec<String> {
+    fn serve(&self, server: &Server) -> (Vec<String>, bool) {
         let mut observed = Vec::new();
+        let mut delivered = false;
         let route = format!("{}/{}", self.proxy, self.case.route);
         let bearer = format!("Bearer {}", self.token);
         for mut req in server.incoming_requests() {
@@ -127,7 +155,12 @@ impl Fixture<'_> {
                 ));
             }
             if path == route && model_matches && authorized {
-                let _ = events.send(Event::Delivered);
+                let response = Response::from_string(reply_stream(self.case))
+                    .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap());
+                if req.respond(response).is_ok() {
+                    delivered = true;
+                }
+                continue;
             }
             let status = if req.method() == &Method::Post {
                 401
@@ -140,7 +173,7 @@ impl Fixture<'_> {
                 json!({"error":{"message":"Docker fixture received request","type":"authentication_error"}}),
             );
         }
-        observed
+        (observed, delivered)
     }
 }
 
@@ -257,21 +290,21 @@ fn diagnostics(log: &mut fs::File, token: &str) -> Result<String> {
 fn stage(
     cmd: &mut Command,
     timeout: Duration,
-    events: &Sender<Event>,
-    incoming: &Receiver<Event>,
+    output: &fs::File,
     log: &fs::File,
-) -> Result<(Option<Event>, ExitStatus)> {
+) -> Result<ExitStatus> {
     let mut child = cmd
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
+        .stdout(output.try_clone()?)
         .stderr(log.try_clone()?)
         .spawn()
         .context("failed to launch the product entry point")?;
     let pid = child.id() as i32;
+    let (events, incoming) = mpsc::channel();
     let signal = thread::scope(|scope| {
         scope.spawn(move || {
-            let _ = events.send(Event::Exit(wait_for_exit(pid)));
+            let _ = events.send(wait_for_exit(pid));
         });
         let first = incoming.recv_timeout(timeout).ok();
         // The child still has its unreaped PID here, even if waitid observed exit.
@@ -282,7 +315,11 @@ fn stage(
     });
     let status = child.wait()?;
     reap_adopted()?;
-    Ok((signal, status))
+    signal.context(format!(
+        "client did not exit within {} seconds",
+        timeout.as_secs()
+    ))??;
+    Ok(status)
 }
 
 #[test]
@@ -322,11 +359,11 @@ fn official_client_request() -> Result<()> {
             .env("DISABLE_AUTOUPDATER", "1");
         cmd
     };
-    let (tx, rx) = mpsc::channel();
+    let mut output = tempfile::tempfile()?;
     thread::scope(|scope| -> Result<()> {
-        let worker = scope.spawn(|| fixture.serve(&server, tx.clone()));
+        let worker = scope.spawn(|| fixture.serve(&server));
         let journey = (|| -> Result<()> {
-            let (configured, status) = stage(
+            let status = stage(
                 command().args([
                     "configure",
                     case.tool,
@@ -336,36 +373,32 @@ fn official_client_request() -> Result<()> {
                     case.model,
                 ]),
                 Duration::from_secs(15),
-                &tx,
-                &rx,
+                &log,
                 &log,
             )?;
-            match configured {
-                Some(Event::Exit(result)) => result?,
-                _ => bail!("configure timed out after 15 s"),
-            }
             ensure!(status.success(), "configure exited with {status}");
-            let (observed, status) = stage(
+            let status = stage(
                 command().args(["run", case.tool]).args(case.flags),
                 Duration::from_secs(60),
-                &tx,
-                &rx,
+                &output,
                 &log,
             )?;
-            match observed {
-                Some(Event::Delivered) => Ok(()),
-                Some(Event::Exit(result)) => {
-                    result?;
-                    bail!("client exited with {status} before the expected request");
-                }
-                None => bail!("client did not deliver the expected request within 60 s"),
-            }
+            ensure!(status.success(), "client exited with {status}");
+            let text = diagnostics(&mut output, &fixture.token)?;
+            ensure!(
+                text.contains(REPLY),
+                "expected reply on client stdout, got {text:?}"
+            );
+            Ok(())
         })();
         server.unblock();
-        let observed = worker
+        let (observed, delivered) = worker
             .join()
             .map_err(|_| anyhow!("fixture worker panicked"))?;
-        if let Err(error) = journey {
+        if let Err(error) = journey.and_then(|()| {
+            ensure!(delivered, "client never sent the expected request");
+            Ok(())
+        }) {
             let routes = observed.join("\n").replace(&fixture.token, "[redacted]");
             bail!(
                 "{} expected POST {}/{} with model {}: {error:#}\nObserved requests:\n{}\nClient output:\n{}",
@@ -378,7 +411,7 @@ fn official_client_request() -> Result<()> {
             );
         }
         println!(
-            "{} sent model {} to {}/{} with NyxID authentication",
+            "{} sent model {} to {}/{} with NyxID authentication, printed the fixture reply and exited successfully",
             case.tool, case.model, fixture.proxy, case.route
         );
         Ok(())
@@ -409,15 +442,13 @@ fn stage_reaps_the_mock_vendors_detached_helper() -> Result<()> {
             );
             let work = tempfile::tempdir()?;
             let pidfile = work.path().join("helper.pid");
-            let (tx, rx) = mpsc::channel();
-            let (finished, status) = stage(
+            let status = stage(
                 mock("vendor")?.env(PID_FILE, &pidfile),
                 Duration::from_secs(5),
-                &tx,
-                &rx,
+                &tempfile::tempfile()?,
                 &tempfile::tempfile()?,
             )?;
-            assert!(matches!(finished, Some(Event::Exit(Ok(())))) && status.success());
+            assert!(status.success());
             let helper: i32 = fs::read_to_string(pidfile)?.parse()?;
             assert!(
                 !Path::new(&format!("/proc/{helper}")).exists(),
