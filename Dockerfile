@@ -36,6 +36,6 @@ CMD ["/bin/sh","-ec","/checks/unit && /checks/terminal --nocapture && /checks/ve
 FROM base AS live
 COPY tests/live.sh /opt/checks/live.sh
 COPY --from=checks /checks/identity_journey /checks/vendor_journey /opt/checks/
-CMD ["sh","/opt/checks/live.sh"]
+CMD ["timeout","20m","sh","/opt/checks/live.sh"]
 
 FROM runtime

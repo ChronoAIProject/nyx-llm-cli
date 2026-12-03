@@ -23,7 +23,7 @@ for tool in nyxid codex claude agy; do
             cd "$HOME"
             export CODEX_HOME=./.codex
         fi
-        timeout 240 nyx-llm install "$tool"
+        nyx-llm install "$tool"
     ) > "$install_log" 2>&1; then
         cat "$install_log" >&2
         exit 1
@@ -35,7 +35,7 @@ for tool in nyxid codex claude agy; do
     fi
     test -x "$HOME/.local/bin/$tool"
     timeout 15 nyx-llm install "$tool"
-    timeout 240 nyx-llm update "$tool"
+    nyx-llm update "$tool"
     case "$tool" in
         nyxid) continue ;;
         codex)
