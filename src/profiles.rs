@@ -165,7 +165,7 @@ fn load_profile(dir: &Path, name: &str) -> Result<Contents> {
     Ok(contents)
 }
 
-fn create_profile(dir: &Path, name: &str, contents: &Contents) -> Result<()> {
+fn create_if_absent(dir: &Path, name: &str, contents: &Contents) -> Result<bool> {
     let path = profile_path(dir, name)?;
     let mut temp = NamedTempFile::new_in(dir)?;
     {
@@ -177,12 +177,45 @@ fn create_profile(dir: &Path, name: &str, contents: &Contents) -> Result<()> {
     match temp.persist_noclobber(path) {
         Ok(_) => (),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            bail!("Profile '{name}' already exists")
+            return Ok(false);
         }
         Err(e) => return Err(e.into()),
     }
     File::open(dir)?.sync_all()?;
+    Ok(true)
+}
+
+fn create_profile(dir: &Path, name: &str, contents: &Contents) -> Result<()> {
+    ensure!(
+        create_if_absent(dir, name, contents)?,
+        "Profile '{name}' already exists"
+    );
     Ok(())
+}
+
+fn automatic_backup(dir: &Path, current: &Contents) -> Result<String> {
+    let mut hash = Sha256::new();
+    if let Some(old) = current {
+        hash.update(old.mode.to_be_bytes());
+        hash.update(&old.bytes);
+    }
+    let name = format!("before-{:x}", hash.finalize());
+    if profile_path(dir, &name)?.try_exists()? || !create_if_absent(dir, &name, current)? {
+        ensure!(
+            load_profile(dir, &name)? == *current,
+            "Conflicting automatic backup '{name}'"
+        );
+    }
+    Ok(name)
+}
+
+fn imported_file(file: &Path) -> Result<Contents> {
+    let path = file
+        .canonicalize()
+        .with_context(|| format!("Could not open {}", file.display()))?;
+    Ok(Some(
+        capture(&path)?.context("The settings file disappeared before import")?,
+    ))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -238,11 +271,76 @@ impl Store {
 
     pub fn import_profile(&self, tool: Tool, name: &str, file: &Path) -> Result<()> {
         let dir = self.profiles_dir(tool)?;
-        let file = file
-            .canonicalize()
-            .with_context(|| format!("Could not resolve {}", file.display()))?;
-        let saved = capture(&file)?.context("The settings file disappeared before import")?;
-        create_profile(&dir, name, &Some(saved))
+        create_profile(&dir, name, &imported_file(file)?)
+    }
+
+    pub fn snapshot_current(&self, tool: Tool) -> Result<Option<String>> {
+        let path = destination(&global_config(tool)?)?;
+        let current = capture(&path)?;
+        if current.is_none() {
+            return Ok(None);
+        }
+        let dir = self.profiles_dir(tool)?;
+        Ok(Some(automatic_backup(&dir, &current)?))
+    }
+
+    pub fn import_from_path(&self, tool: Tool, file: &Path) -> Result<String> {
+        let dir = self.profiles_dir(tool)?;
+        let contents = imported_file(file)?;
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        let mut base = String::new();
+        for ch in stem.trim().chars() {
+            if base.len() + ch.len_utf8() > 200 {
+                break;
+            }
+            base.push(if ch.is_control() || ch == '\\' {
+                '_'
+            } else {
+                ch
+            });
+        }
+        if base.trim_matches('.').is_empty() {
+            base = "Imported settings".into();
+        }
+        for index in 1_u64.. {
+            let name = if index == 1 {
+                base.clone()
+            } else {
+                format!("{base} ({index})")
+            };
+            let path = profile_path(&dir, &name)?;
+            if (!path.try_exists()? && create_if_absent(&dir, &name, &contents)?)
+                || load_profile(&dir, &name)? == contents
+            {
+                return Ok(name);
+            }
+        }
+        bail!("No available name for this settings file")
+    }
+
+    pub fn profile_label(&self, tool: Tool, name: &str) -> Result<String> {
+        let Some(digest) = name
+            .strip_prefix("before-")
+            .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            return Ok(name.to_owned());
+        };
+        let path = profile_path(&self.profiles_dir(tool)?, name)?;
+        let stamp = path.metadata()?.mtime() as libc::time_t;
+        let mut date = std::mem::MaybeUninit::<libc::tm>::uninit();
+        // gmtime_r writes the calendar fields into caller-owned storage.
+        let date = unsafe { libc::gmtime_r(&stamp, date.as_mut_ptr()).as_ref() }
+            .context("Could not read the backup date")?;
+        Ok(format!(
+            "Backup {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC · {}",
+            date.tm_year + 1900,
+            date.tm_mon + 1,
+            date.tm_mday,
+            date.tm_hour,
+            date.tm_min,
+            date.tm_sec,
+            &digest[..6]
+        ))
     }
 
     pub fn apply_profile(&self, tool: Tool, name: &str) -> Result<String> {
@@ -286,21 +384,7 @@ impl Store {
             "Applying an absent file would leave a broken settings symlink at {}",
             config.display()
         );
-        let mut hash = Sha256::new();
-        if let Some(old) = &current {
-            hash.update(old.mode.to_be_bytes());
-            hash.update(&old.bytes);
-        }
-        let backup = format!("before-{:x}", hash.finalize());
-        let backup_path = profile_path(&dir, &backup)?;
-        if backup_path.try_exists()? {
-            ensure!(
-                load_profile(&dir, &backup)? == current,
-                "Conflicting automatic backup '{backup}'"
-            );
-        } else {
-            create_profile(&dir, &backup, &current)?;
-        }
+        let backup = automatic_backup(&dir, &current)?;
         write(
             &receipt,
             &LastSwitch {
@@ -345,6 +429,41 @@ impl Store {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn selected_files_get_stable_names_and_existing_backups_are_reused() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let store = Store(root.join("state"));
+        let file = root.join("Work settings.toml");
+        fs::write(&file, "model='first'")?;
+        assert_eq!(store.import_from_path(Tool::Codex, &file)?, "Work settings");
+        assert_eq!(store.import_from_path(Tool::Codex, &file)?, "Work settings");
+        fs::write(&file, "model='second'")?;
+        assert_eq!(
+            store.import_from_path(Tool::Codex, &file)?,
+            "Work settings (2)"
+        );
+        let dir = store.profiles_dir(Tool::Codex)?;
+        assert_eq!(
+            load_profile(&dir, "Work settings")?.unwrap().bytes,
+            b"model='first'"
+        );
+        let current = capture(&file)?;
+        let snapshots = std::thread::scope(|scope| {
+            let first = scope.spawn(|| automatic_backup(&dir, &current));
+            let second = scope.spawn(|| automatic_backup(&dir, &current));
+            Ok::<_, anyhow::Error>([first.join().unwrap()?, second.join().unwrap()?])
+        })?;
+        assert_eq!(snapshots[0], snapshots[1]);
+        assert_eq!(load_profile(&dir, &snapshots[0])?, current);
+        assert!(
+            store
+                .profile_label(Tool::Codex, &snapshots[0])?
+                .starts_with("Backup ")
+        );
+        Ok(())
+    }
 
     #[test]
     fn switch_preserves_raw_bytes_mode_and_symlink_and_reuses_undo_after_retry() -> Result<()> {

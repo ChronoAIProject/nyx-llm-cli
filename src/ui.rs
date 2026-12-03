@@ -24,7 +24,7 @@ use ratatui::{
 };
 use std::{
     io::{self, Stdout},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
 };
@@ -44,7 +44,7 @@ enum Action {
     Providers(Tool),
     Connect(Tool, Upstream),
     OpenForm(Tool, String),
-    OpenAuthorization(Tool, nyx::Challenge),
+    OpenAuthorization(Tool, String, String),
     Qr(String, Option<String>),
     Models(Tool, Rc<Service>),
     Manual(Tool, Rc<Service>),
@@ -53,10 +53,9 @@ enum Action {
     Restore(Tool, String),
     Launch(Tool),
     Profiles(Tool),
-    Backup(Tool),
-    Import(Tool),
-    NameImport(Tool, String),
-    SaveProfile(Tool, Option<PathBuf>, String),
+    Browse(Tool, PathBuf, bool),
+    ImportFile(Tool, PathBuf),
+    Confirmed(Box<Action>),
     Profile(Tool, String),
     ApplyProfile(Tool, String),
     LaunchProfile(Tool, String),
@@ -76,8 +75,6 @@ struct Item {
 enum Field {
     Model(Tool, Rc<Service>),
     Base,
-    ImportPath(Tool),
-    ProfileName(Tool, Option<PathBuf>),
 }
 
 struct Page {
@@ -163,10 +160,6 @@ impl Page {
                     let value = value.trim().to_owned();
                     return Some(match field {
                         Field::Base => Action::SetBase(value),
-                        Field::ImportPath(tool) => Action::NameImport(*tool, value),
-                        Field::ProfileName(tool, path) => {
-                            Action::SaveProfile(*tool, path.clone(), value)
-                        }
                         Field::Model(tool, service) => {
                             Action::Select(*tool, service.clone(), value)
                         }
@@ -207,7 +200,7 @@ fn home(store: &Store) -> Page {
     for tool in Tool::ALL {
         let installations = store.installations(tool);
         let help = match tool {
-            Tool::Nyxid => "Manage device sign-in, your account, and the NyxID deployment URL.",
+            Tool::Nyxid => "Sign in with your browser or manage your NyxID account.",
             Tool::Codex => "Install OpenAI Codex, select a model through NyxID, and launch it.",
             Tool::Claude => "Install Claude Code and launch it with an Anthropic-compatible model.",
             Tool::Agy => "Install Google Antigravity and launch it with a Google-compatible model.",
@@ -245,7 +238,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
         intro.push_str("\nUse the original installer or package manager to update this tool.");
     }
     let mut page = Page::new(tool.label(), intro);
-    if !installed {
+    if !installed && tool != Tool::Nyxid {
         page.item(
             format!("Install {} for this user", tool.label()),
             "Install the official release for your user account so it can also be used from the terminal.",
@@ -253,27 +246,59 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
         );
     }
     if tool == Tool::Nyxid {
-        page.item(
-            "Device sign-in",
-            "Get a URL and device code. You can approve the request on another device.",
-            Action::Login(tool),
-        );
-        page.item(
-            "Resume device sign-in",
-            "Resume the pending sign-in after approving it in your browser.",
-            Action::Resume(tool),
-        );
-        page.item("Check sign-in status", "Verify your credentials for this deployment.", Action::Verify);
-        page.item(
-            "Change deployment URL",
-            "Enter your self-hosted NyxID URL. Each deployment has its own account settings.",
-            Action::Deployment,
-        );
-        page.item(
-            "Sign out",
-            "End this app's session on the current deployment.",
-            Action::Logout,
-        );
+        let nyx = Nyx::new(store)?;
+        let local_session = nyx.has_local_session();
+        let from_env = std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty());
+        if nyx.pending_challenge()?.is_some() {
+            page.item(
+                "Continue sign-in",
+                "Open your existing sign-in request.",
+                Action::Login(tool),
+            );
+        } else if !local_session && !from_env {
+            page.item(
+                "Sign in",
+                "Open NyxID in your browser. We will install the NyxID CLI if needed.",
+                Action::Login(tool),
+            );
+        }
+        if local_session || from_env {
+            let status = if from_env {
+                "Using the token from NYXID_TOKEN."
+            } else {
+                "Saved NyxID sign-in on this device."
+            };
+            page.intro.push_str(&format!("\n{status}"));
+            page.item(
+                "Check sign-in status",
+                "Check the saved credentials for this server.",
+                Action::Verify,
+            );
+        }
+        if !installed {
+            page.item(
+                "Install NyxID for this user",
+                "Install the official NyxID CLI.",
+                Action::Install(tool, false),
+            );
+        }
+        if std::env::var_os("NYXID_BASE_URL").is_none_or(|v| v.is_empty()) {
+            page.item(
+                "Change deployment URL",
+                "Connect this app to a different NyxID server.",
+                Action::Deployment,
+            );
+        } else {
+            page.intro
+                .push_str("\nServer address comes from NYXID_BASE_URL.");
+        }
+        if local_session {
+            page.item(
+                "Sign out",
+                "Revoke this app's NyxID sign-in for this server.",
+                Action::Logout,
+            );
+        }
     } else {
         if installed && model.is_some() {
             page.item(
@@ -292,11 +317,23 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             "Back up the global settings file, import another file, or use a saved profile.",
             Action::Profiles(tool),
         );
-        page.item(
-            "Device sign-in",
-            "Approve access in your browser, then select a connection.",
-            Action::Login(tool),
-        );
+        let nyx = Nyx::new(store);
+        if nyx
+            .as_ref()
+            .is_ok_and(|n| n.pending_challenge().is_ok_and(|c| c.is_some()))
+        {
+            page.item(
+                "Continue sign-in",
+                "Open your existing sign-in request.",
+                Action::Login(tool),
+            );
+        } else if !nyx.is_ok_and(|n| n.token().is_ok()) {
+            page.item(
+                "Sign in",
+                "Open NyxID in your browser.",
+                Action::Login(tool),
+            );
+        }
         page.item(
             "Restore a previous model",
             "Choose a previously used connection and model.",
@@ -322,25 +359,32 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
 fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     let nyx = Nyx::new(store)?;
     if let Err(error) = nyx.token() {
-        let mut page = Page::new(
-            "Sign in to NyxID",
-            format!("{}. Sign in to select a connection.", visible(error.to_string())),
-        );
+        let intro = if nyx.has_local_session()
+            || std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty())
+        {
+            format!(
+                "Could not use this account: {}.",
+                visible(error.to_string())
+            )
+        } else {
+            "Sign in to see the connections available to your account.".into()
+        };
+        let mut page = Page::new("Sign in to NyxID", intro);
+        let label = if nyx.pending_challenge()?.is_some() {
+            "Continue sign-in"
+        } else {
+            "Sign in"
+        };
         page.item(
-            "Device sign-in",
-            "Enter the device code in your browser to authorize this app.",
+            label,
+            "Open NyxID in your browser to connect a provider.",
             Action::Login(tool),
-        );
-        page.item(
-            "Resume device sign-in",
-            "Continue the pending request after approving it in your browser.",
-            Action::Resume(tool),
         );
         return Ok(page);
     }
     let services = nyx.services(tool, all)?;
     let intro = if services.is_empty() {
-        "No connections found. For a multi-protocol gateway, try other connections. To add a provider, create a connection and grant access during device sign-in."
+        "No connections found. For a multi-protocol gateway, try other connections. To add a provider, open the provider form in your browser."
     } else {
         "Select a connection by name and instance ID, then select or enter a model ID."
     };
@@ -383,6 +427,7 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
                 visible(&service.id)
             ),
         ),
+        Err(error) if error.is::<nyx::SignInRejected>() => return Err(error),
         Err(error) => (
             Vec::new(),
             format!(
@@ -408,52 +453,134 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
 }
 
 fn profiles_page(store: &Store, tool: Tool, focus: Option<&str>) -> Result<Page> {
+    let (current, backup_error) = match store.snapshot_current(tool) {
+        Ok(current) => (current, None),
+        Err(error) => (None, Some(visible(error.to_string()))),
+    };
     let names = store.profiles(tool)?;
-    let intro = if names.is_empty() {
-        "No saved profiles yet. Back up your current global configuration or import a settings file."
-    } else {
-        "Select a saved profile to use it for one launch or restore it as the global configuration."
+    let intro = match backup_error {
+        Some(reason) => format!("Could not back up current settings: {reason}. You can still choose a saved configuration."),
+        None if current.is_some() => "Your current settings are backed up. Choose a saved configuration to use it once or apply it.".into(),
+        None => "No global settings file yet. Choose a saved configuration or browse for a settings file.".into(),
     };
     let mut page = Page::new(format!("{} · Configuration profiles", tool.label()), intro);
-    page.item(
-        "Back up current configuration",
-        "Save the current user's settings file, including whether it exists.",
-        Action::Backup(tool),
-    );
-    page.item(
-        "Import a configuration file",
-        "Copy a settings file into a named profile.",
-        Action::Import(tool),
-    );
-    for name in names {
+    for name in current
+        .iter()
+        .chain(names.iter().filter(|n| Some(*n) != current.as_ref()))
+    {
+        let label = store.profile_label(tool, name)?;
+        let title = if Some(name) == current.as_ref() {
+            format!("Current settings  ·  {}", visible(label))
+        } else {
+            visible(label)
+        };
         if focus == Some(name.as_str()) {
             page.selected = page.items.len();
         }
         page.item(
-            visible(&name),
-            "Use or restore this saved profile.",
-            Action::Profile(tool, name),
+            title,
+            "Choose how to use this configuration.",
+            Action::Profile(tool, name.clone()),
         );
     }
+    page.item(
+        "Browse for a settings file",
+        "Choose a file to add to your saved configurations.",
+        Action::Browse(tool, std::env::current_dir()?, false),
+    );
     Ok(page)
 }
 
-fn profile_page(store: &Store, tool: Tool, name: String) -> Page {
+fn browse_page(tool: Tool, dir: &Path, all: bool) -> Result<Page> {
+    let extension = if tool == Tool::Codex { "toml" } else { "json" };
     let mut page = Page::new(
-        format!("{} · {}", tool.label(), visible(&name)),
-        "Applying this profile changes the global settings file. The app first saves the current settings as a recovery profile.",
+        "Choose a settings file",
+        format!("Folder: {}", visible(dir.display().to_string())),
+    );
+    if let Some(parent) = dir.parent() {
+        page.item(
+            "Parent folder",
+            "Browse the enclosing folder.",
+            Action::Browse(tool, parent.into(), all),
+        );
+    }
+    let mut entries = Vec::new();
+    for entry in
+        std::fs::read_dir(dir).with_context(|| format!("Could not open {}", dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        let folder = kind.is_dir();
+        if folder
+            || ((kind.is_file() || kind.is_symlink())
+                && (all
+                    || path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(extension))))
+        {
+            entries.push((!folder, path));
+        }
+    }
+    entries.sort();
+    for (file, path) in entries {
+        let label = visible(path.file_name().unwrap_or_default().to_string_lossy());
+        if file {
+            page.item(
+                label,
+                "Import this file as a saved configuration.",
+                Action::ImportFile(tool, path),
+            );
+        } else {
+            page.item(
+                format!("{label}/"),
+                "Open this folder.",
+                Action::Browse(tool, path, all),
+            );
+        }
+    }
+    if let Some(first_file) = page
+        .items
+        .iter()
+        .position(|item| matches!(item.action, Action::ImportFile(..)))
+    {
+        page.selected = first_file;
+    }
+    let toggle = if all {
+        format!("Show .{extension} files only")
+    } else {
+        "Show all files".into()
+    };
+    page.item(
+        toggle,
+        "Change which files are shown in this folder.",
+        Action::Browse(tool, dir.into(), !all),
+    );
+    Ok(page)
+}
+
+fn profile_page(store: &Store, tool: Tool, name: String) -> Result<Page> {
+    let mut page = Page::new(
+        format!(
+            "{} · {}",
+            tool.label(),
+            visible(store.profile_label(tool, &name)?)
+        ),
+        "Choose how to use these settings.",
     );
     if store.installations(tool).available() {
-        page.item("Launch once with this profile",
-            "Start the client with these settings for this session. Your global configuration stays in place.",
-            Action::LaunchProfile(tool, name.clone()));
+        page.item(
+            "Launch once with this profile",
+            "Use these settings for the next session only.",
+            Action::LaunchProfile(tool, name.clone()),
+        );
     }
     page.item(
         "Apply to global configuration",
-        "Back up the current settings, then switch the global settings file to this profile.",
+        "Use these settings whenever you start this client. Your current settings will be backed up first.",
         Action::ApplyProfile(tool, name),
     );
-    page
+    Ok(page)
 }
 
 struct App {
@@ -641,8 +768,6 @@ fn render(frame: &mut Frame, app: &App) {
     );
     let keys = if page.qr.is_some() {
         "Enter / Esc back     q quit"
-    } else if matches!(&page.input, Some((Field::ImportPath(_), _))) {
-        "Enter next  Esc back  Ctrl-U clear"
     } else if page.input.is_some() {
         "Enter save  Esc back  Ctrl-U clear"
     } else if body.width < 45 {
@@ -724,26 +849,33 @@ impl Drop for Screen {
 
 fn authorization_page(tool: Tool, challenge: nyx::Challenge) -> Page {
     let mut page = Page::new(
-        "NyxID device authorization",
+        "Sign in to NyxID",
         format!(
-            "Sign-in URL: {}\nDevice code: {}\nEnter the code in your browser, select your connections, and approve access. Then choose Continue sign-in.",
-            visible(&challenge.url),
-            visible(&challenge.code)
+            "If the browser asks, enter this code: {}\nSign-in page: {}\nAfter approving access, choose Continue sign-in.",
+            visible(&challenge.code),
+            visible(&challenge.url)
         ),
     );
     page.item(
-        "Open authorization page",
-        "You can also open the URL above on another device.",
-        Action::OpenAuthorization(tool, challenge.clone()),
-    );
-    page.item(
         "Continue sign-in",
-        "Check whether this request was approved. You can also resume it from the NyxID menu.",
+        "Check whether you have approved access.",
         Action::Resume(tool),
     );
     page.item(
+        "Open browser",
+        "Reopen your current sign-in request.",
+        Action::OpenAuthorization(tool, challenge.url.clone(), challenge.request_id.clone()),
+    );
+    if let Some(manual) = challenge.manual_url {
+        page.item(
+            "Open manual sign-in page",
+            format!("If the first link fails, enter the code at {}", visible(&manual)),
+            Action::OpenAuthorization(tool, manual, challenge.request_id),
+        );
+    }
+    page.item(
         "Show QR code",
-        "Scan the code with your phone, then enter the device code shown here.",
+        "Open the sign-in page on your phone. Enter the code if prompted.",
         Action::Qr(challenge.url, Some(challenge.code)),
     );
     page
@@ -770,6 +902,26 @@ fn open_form(app: &mut App, tool: Tool, url: &str) -> Result<bool> {
     }
     form_feedback(app, open_browser(url).is_ok());
     Ok(true)
+}
+
+fn open_authorization(app: &mut App, tool: Tool, url: &str, request_id: &str) -> Result<bool> {
+    if handoff_to_browser(app, tool, url, Some(request_id))? {
+        return Ok(false);
+    }
+    authorization_feedback(app, open_browser(url).is_ok());
+    Ok(true)
+}
+
+fn authorization_feedback(app: &mut App, opened: bool) {
+    app.current_mut().selected = usize::from(!opened);
+    if opened {
+        app.message(
+            "Approve access in your browser, then continue sign-in.",
+            false,
+        );
+    } else {
+        form_feedback(app, false);
+    }
 }
 
 fn form_page(tool: Tool, url: &str) -> Page {
@@ -802,7 +954,10 @@ fn form_feedback(app: &mut App, opened: bool) {
     if opened {
         app.message("Requested the page in your browser.", false);
     } else {
-        app.message("Could not open the browser. Copy the URL above or select Show QR code.", true);
+        app.message(
+            "Could not open the browser. Copy the URL above or select Show QR code.",
+            true,
+        );
     }
 }
 
@@ -821,15 +976,20 @@ fn open_browser(address: &str) -> Result<()> {
         .stderr(Stdio::null())
         .status()
         .context("Could not open the browser. Open the URL above manually")?;
-    ensure!(result.success(), "The browser did not open. Open the URL above manually");
+    ensure!(
+        result.success(),
+        "The browser did not open. Open the URL above manually"
+    );
     Ok(())
 }
 
 fn busy(action: &Action) -> Option<&'static str> {
     match action {
-        Action::Install(..) => Some("Installing the official tool. The installer will use this terminal…"),
-        Action::Login(_) => Some("Requesting device authorization…"),
-        Action::Resume(_) => Some("Resuming device sign-in. Approve the request in your browser…"),
+        Action::Install(..) => {
+            Some("Installing the official tool. The installer will use this terminal…")
+        }
+        Action::Login(_) => Some("Opening NyxID sign-in…"),
+        Action::Resume(_) => Some("Checking for browser approval…"),
         Action::Configure(_) => Some("Loading your account and compatible connections…"),
         Action::Connect(..) => Some("Preparing the provider connection page…"),
         Action::Models(..) => Some("Loading models for this connection…"),
@@ -840,14 +1000,118 @@ fn busy(action: &Action) -> Option<&'static str> {
     }
 }
 
+fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
+    let (title, impact, proceed) = match action {
+        Action::Logout => (
+            "Sign out of NyxID?".to_owned(),
+            format!(
+                "Revoke this app's saved sign-in for {}. To reconnect with the browser, you will need to approve access again.",
+                Nyx::new(store)?.base
+            ),
+            "Sign out",
+        ),
+        Action::ApplyProfile(tool, name) => (
+            format!("Replace {} settings?", tool.label()),
+            format!(
+                "Make {} the default settings for {}. Your previous settings are backed up first.",
+                visible(store.profile_label(*tool, name)?),
+                tool.label()
+            ),
+            "Apply settings",
+        ),
+        Action::Restore(tool, id) => {
+            let settings = store.settings(*tool)?;
+            let previous = settings
+                .history
+                .iter()
+                .find(|revision| revision.snapshot_id == *id)
+                .context("This model is no longer in your history. Reopen the model history.")?;
+            (
+                format!("Restore {} model?", tool.label()),
+                format!(
+                    "Future launches will use {} on {}. The current selection will be saved in history.",
+                    visible(&previous.selection.model),
+                    visible(&previous.selection.name)
+                ),
+                "Restore model",
+            )
+        }
+        Action::Select(tool, service, model) => {
+            let Some(current) = store.settings(*tool)?.current else {
+                return Ok(None);
+            };
+            let next = Nyx::new(store)?.selection(service, model)?;
+            if current.selection == next {
+                return Ok(None);
+            }
+            (
+                format!("Switch {} model?", tool.label()),
+                format!(
+                    "Switch from {} on {} to {} on {} for future launches.",
+                    visible(&current.selection.model),
+                    visible(&current.selection.name),
+                    visible(model),
+                    visible(&service.name)
+                ),
+                "Switch model",
+            )
+        }
+        Action::Install(tool, true) => (
+            format!("Update {}?", tool.label()),
+            format!(
+                "Update the shared {} installation used by your terminals.",
+                tool.label()
+            ),
+            "Update tool",
+        ),
+        Action::Auto(tool, true) => (
+            format!("Enable updates for {}?", tool.label()),
+            "This app will periodically update the shared installation when you launch it.".into(),
+            "Enable auto-update",
+        ),
+        Action::SetBase(new) => (
+            "Change NyxID server?".to_owned(),
+            format!(
+                "Switch from {} to {}. Connections and sign-in are stored separately for each server.",
+                Nyx::new(store)?.base,
+                visible(new)
+            ),
+            "Change server",
+        ),
+        _ => return Ok(None),
+    };
+    let mut page = Page::new(title, impact);
+    page.item("Cancel", "Return to the previous screen.", Action::Back);
+    page.item(
+        proceed,
+        "Confirm this change.",
+        Action::Confirmed(Box::new(action.clone())),
+    );
+    Ok(Some(page))
+}
+
 fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> Result<bool> {
     app.message("", false);
+    let action = match action {
+        Action::Confirmed(action) => {
+            app.pages.pop();
+            *action
+        }
+        action => {
+            if let Some(page) = confirmation(store, &action)? {
+                app.pages.push(page);
+                return Ok(true);
+            }
+            action
+        }
+    };
     if let Some(message) = busy(&action) {
         app.message(message, false);
         screen.draw(app)?;
         app.message("", false);
     }
     match action {
+        Action::Confirmed(_) => unreachable!("confirmation actions are unwrapped before execution"),
         Action::Quit => return Ok(false),
         Action::Back => {
             if app.pages.len() == 1 {
@@ -855,7 +1119,20 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             }
             app.pages.pop();
         }
-        Action::Tool(tool) => app.pages.push(tool_page(store, tool)?),
+        Action::Tool(tool) => {
+            app.pages.push(tool_page(store, tool)?);
+            if tool != Tool::Nyxid
+                && let Err(error) = store.snapshot_current(tool)
+            {
+                app.message(
+                    format!(
+                        "Could not back up current settings: {}",
+                        visible(error.to_string())
+                    ),
+                    true,
+                );
+            }
+        }
         Action::Install(tool, update) => {
             screen.handoff(|| store.install(tool, update))?;
             app.reset_tool(store, tool)?;
@@ -863,21 +1140,14 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::Login(tool) => {
             let challenge = screen.handoff(|| {
-                println!("Preparing NyxID and requesting a device code…");
+                println!("Opening NyxID sign-in…");
                 Nyx::new(store)?.login()
             })?;
-            app.pages.push(authorization_page(tool, challenge));
+            app.pages.push(authorization_page(tool, challenge.clone()));
+            return open_authorization(app, tool, &challenge.url, &challenge.request_id);
         }
-        Action::OpenAuthorization(tool, challenge) => {
-            if handoff_to_browser(app, tool, &challenge.url, Some(&challenge.request_id))? {
-                return Ok(false);
-            }
-            if open_browser(&challenge.url).is_ok() {
-                app.message("Approve access in your browser, then return here.", false);
-            } else {
-                app.pages.push(Page::qr(&challenge.url, Some(&challenge.code))?);
-                app.message("Could not open a desktop browser. Scan the QR code or open the URL above.", false);
-            }
+        Action::OpenAuthorization(tool, url, id) => {
+            return open_authorization(app, tool, &url, &id);
         }
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
         Action::Resume(tool) => {
@@ -886,14 +1156,15 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             if tool != Tool::Nyxid {
                 app.pages.push(services_page(store, tool, false)?);
             }
-            app.message("Device sign-in complete.", false);
+            app.message("Signed in to NyxID.", false);
         }
         Action::Verify => {
-            Nyx::new(store)?.token()?;
-            app.message("Found sign-in credentials for this deployment.", false);
+            Nyx::new(store)?.check_sign_in()?;
+            app.message("NyxID confirmed your sign-in.", false);
         }
         Action::Logout => {
             let result = Nyx::new(store)?.logout()?;
+            app.reset_tool(store, Tool::Nyxid)?;
             app.message(result, false);
         }
         Action::OtherConnections(tool) => app.pages.push(services_page(store, tool, true)?),
@@ -938,7 +1209,10 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::History(tool) => {
             let history = store.settings(tool)?.history;
-            let mut page = Page::new("Restore a previous model", "Select a saved configuration to use it again.");
+            let mut page = Page::new(
+                "Restore a previous model",
+                "Select a saved configuration to use it again.",
+            );
             for revision in history {
                 let old = revision.selection;
                 page.item(
@@ -971,61 +1245,37 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             );
         }
         Action::Profiles(tool) => app.pages.push(profiles_page(store, tool, None)?),
-        Action::Backup(tool) => app.pages.push(Page::form(
-            "Back up current configuration",
-            "Enter a new name for this backup.",
-            Field::ProfileName(tool, None),
-            String::new(),
-        )),
-        Action::Import(tool) => {
-            let filename = if tool == Tool::Codex {
-                "config.toml"
+        Action::Browse(tool, dir, all) => {
+            let page = browse_page(tool, &dir, all)?;
+            if app.current().title == "Choose a settings file" {
+                *app.current_mut() = page;
             } else {
-                "settings.json"
-            };
-            app.pages.push(Page::form(
-                "Import a configuration file",
-                &format!("Enter the path to a {} file or a backup of it, then press Enter to name this profile.", filename),
-                Field::ImportPath(tool), String::new()));
-        }
-        Action::NameImport(tool, value) => {
-            ensure!(!value.is_empty(), "Enter the path to the settings file.");
-            let path = match value.strip_prefix("~/") {
-                Some(rest) => {
-                    PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(rest)
-                }
-                None => PathBuf::from(value),
-            };
-            let intro = format!(
-                "Importing {}. Enter a new profile name.",
-                path.to_string_lossy().escape_debug()
-            );
-            app.pages.push(Page::form(
-                "Name imported profile",
-                &intro,
-                Field::ProfileName(tool, Some(path)),
-                String::new(),
-            ));
-        }
-        Action::SaveProfile(tool, path, name) => {
-            ensure!(!name.is_empty(), "Enter a profile name.");
-            if let Some(path) = path {
-                store.import_profile(tool, &name, &path)?;
-            } else {
-                store.backup_profile(tool, &name)?;
+                app.pages.push(page);
             }
-            app.show_profiles(store, tool, Some(&name))?;
-            app.message(format!("Saved profile {}.", visible(name)), false);
         }
-        Action::Profile(tool, name) => app.pages.push(profile_page(store, tool, name)),
+        Action::ImportFile(tool, path) => {
+            if path.is_dir() {
+                *app.current_mut() = browse_page(tool, &path, false)?;
+            } else {
+                let name = store.import_from_path(tool, &path)?;
+                app.show_profiles(store, tool, Some(&name))?;
+                app.message(
+                    format!(
+                        "Imported {}.",
+                        visible(path.file_name().unwrap_or_default().to_string_lossy())
+                    ),
+                    false,
+                );
+            }
+        }
+        Action::Profile(tool, name) => app.pages.push(profile_page(store, tool, name)?),
         Action::ApplyProfile(tool, name) => {
             let backup = store.apply_profile(tool, &name)?;
             app.show_profiles(store, tool, Some(&backup))?;
             app.message(
                 format!(
-                    "Applied {} globally. To undo, apply {}.",
-                    visible(name),
-                    visible(backup)
+                    "Applied {}. To undo, choose the selected backup.",
+                    visible(store.profile_label(tool, &name)?)
                 ),
                 false,
             );
@@ -1089,16 +1339,16 @@ pub fn run(store: &Store) -> Result<i32> {
             let id = std::fs::read_to_string(&request)?;
             std::fs::remove_file(request)?;
             let pending = Nyx::new(store)?.pending_challenge()?;
-            if let Some(challenge) = pending.filter(|c| c.request_id == id && c.url == url) {
+            if let Some(challenge) = pending.filter(|c| {
+                c.request_id == id && (c.url == url || c.manual_url.as_deref() == Some(url.as_str()))
+            }) {
                 app.pages.push(authorization_page(tool, challenge));
-                if result == "opened" {
-                    app.current_mut().selected = 1; // Continue sign-in after browser approval.
-                    app.message("Approve access in your browser, then continue sign-in.", false);
-                } else {
-                    app.message("Could not open the browser. Use the URL above or select Show QR code.", true);
-                }
+                authorization_feedback(&mut app, result == "opened");
             } else {
-                app.message("This device request is no longer pending. Check your sign-in status.", false);
+                app.message(
+                    "This device request is no longer pending. Check your sign-in status.",
+                    false,
+                );
             }
         } else {
             app.pages.push(form_page(tool, &url));
@@ -1123,6 +1373,15 @@ pub fn run(store: &Store) -> Result<i32> {
                 Ok(false) => break,
                 Ok(true) => {}
                 Err(error) if screen.mode != TerminalMode::Fullscreen => return Err(error),
+                Err(error) if error.is::<nyx::SignInRejected>() => {
+                    if std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty()) {
+                        app.message("NyxID rejected NYXID_TOKEN. Update the token or unset it to use browser sign-in.", true);
+                    } else {
+                        let mut page = Page::new("Sign-in expired", "NyxID rejected this saved sign-in. Sign in again to reconnect.");
+                        page.item("Sign in again", "Open NyxID in your browser.", Action::Login(Tool::Nyxid));
+                        app.pages.push(page);
+                    }
+                }
                 Err(error) => app.message(visible(format!("{error:#}")), true),
             }
         }
@@ -1173,28 +1432,77 @@ mod tests {
     }
 
     #[test]
-    fn imported_profile_keeps_its_source_and_name_through_both_fields() {
-        let path = "files/my settings.json";
-        let mut path_page = Page::form("Import", "", Field::ImportPath(Tool::Claude), path.into());
-        assert!(matches!(path_page.key(press(KeyCode::Enter)),
-            Some(Action::NameImport(Tool::Claude, value)) if value == path));
-        let mut name_page = Page::form(
-            "Name",
-            "",
-            Field::ProfileName(Tool::Claude, Some(path.into())),
-            "Home office".into(),
-        );
-        assert!(matches!(name_page.key(press(KeyCode::Enter)),
-            Some(Action::SaveProfile(Tool::Claude, Some(source), name)) if source == PathBuf::from(path) && name == "Home office"));
-        let mut backup = Page::form(
-            "Backup",
-            "",
-            Field::ProfileName(Tool::Codex, None),
-            "Original".into(),
+    fn file_browser_selects_compatible_files_and_opens_one_folder_at_a_time() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir(dir.path().join("configs"))?;
+        std::fs::write(dir.path().join("My tools.toml"), "model='work'")?;
+        std::fs::write(dir.path().join("saved.bak"), "old")?;
+        std::fs::write(dir.path().join("configs/nested.toml"), "model='other'")?;
+        let mut page = browse_page(Tool::Codex, dir.path(), false)?;
+        let labels: Vec<_> = page.items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Parent folder",
+                "configs/",
+                "My tools.toml",
+                "Show all files"
+            ]
         );
         assert!(
-            matches!(backup.key(press(KeyCode::Enter)), Some(Action::SaveProfile(Tool::Codex, None, name)) if name == "Original")
+            matches!(page.key(press(KeyCode::Enter)), Some(Action::ImportFile(_, path)) if path.ends_with("My tools.toml"))
         );
+        page.key(press(KeyCode::Home));
+        assert!(
+            matches!(page.key(press(KeyCode::Enter)), Some(Action::Browse(_, parent, false)) if dir.path().parent() == Some(parent.as_path()))
+        );
+        page.key(press(KeyCode::Down));
+        assert!(
+            matches!(page.key(press(KeyCode::Enter)), Some(Action::Browse(Tool::Codex, child, false)) if child == dir.path().join("configs"))
+        );
+        page.key(press(KeyCode::Down));
+        assert!(
+            matches!(page.key(press(KeyCode::Enter)), Some(Action::ImportFile(Tool::Codex, file)) if file == dir.path().join("My tools.toml"))
+        );
+        assert!(
+            browse_page(Tool::Codex, dir.path(), true)?
+                .items
+                .iter()
+                .any(|item| item.title == "saved.bak")
+        );
+        page.key(press(KeyCode::End));
+        assert!(
+            matches!(page.key(press(KeyCode::Enter)), Some(Action::Browse(_, path, true)) if path == dir.path())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn confirmation_opens_with_cancel_and_requires_selecting_the_named_change() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store(dir.path().into());
+        for action in [
+            Action::Logout,
+            Action::Install(Tool::Codex, true),
+            Action::Auto(Tool::Claude, true),
+            Action::SetBase("https://server.invalid".into()),
+        ] {
+            let mut page = confirmation(&store, &action)?.expect("risky action");
+            assert_eq!(page.items[0].title, "Cancel");
+            assert!(matches!(
+                page.key(press(KeyCode::Enter)),
+                Some(Action::Back)
+            ));
+            assert!(matches!(page.key(press(KeyCode::Esc)), Some(Action::Back)));
+            page.key(press(KeyCode::Down));
+            assert!(matches!(
+                page.key(press(KeyCode::Enter)),
+                Some(Action::Confirmed(_))
+            ));
+        }
+        assert!(confirmation(&store, &Action::Launch(Tool::Codex))?.is_none());
+        assert!(confirmation(&store, &Action::Install(Tool::Codex, false))?.is_none());
+        Ok(())
     }
 
     #[test]
@@ -1207,11 +1515,17 @@ mod tests {
         let mut page = profiles_page(&store, Tool::Codex, Some("Work"))?;
         assert!(matches!(page.key(press(KeyCode::Enter)),
             Some(Action::Profile(Tool::Codex, name)) if name == "Work"));
-        let mut details = profile_page(&store, Tool::Codex, "Work".into());
+        let mut details = profile_page(&store, Tool::Codex, "Work".into())?;
         details.key(press(KeyCode::End));
         assert!(matches!(details.key(press(KeyCode::Enter)),
             Some(Action::ApplyProfile(Tool::Codex, name)) if name == "Work"));
-        assert!(details.intro.contains("recovery profile"));
+        let mut confirm = confirmation(&store, &Action::ApplyProfile(Tool::Codex, "Work".into()))?
+            .expect("replace settings");
+        assert!(matches!(
+            confirm.key(press(KeyCode::Enter)),
+            Some(Action::Back)
+        ));
+        assert!(confirm.intro.contains("backed up"));
         Ok(())
     }
 
@@ -1243,12 +1557,70 @@ mod tests {
     }
 
     #[test]
+    fn browser_result_keeps_the_original_request_and_focuses_the_next_step() {
+        let request = nyx::Challenge {
+            url: "https://id.example/sign-in".into(),
+            manual_url: None,
+            code: "ABC-123".into(),
+            request_id: "1234".into(),
+        };
+        let mut app = App {
+            pages: vec![authorization_page(Tool::Codex, request)],
+            feedback: String::new(),
+            failed: false,
+            open_on_host: false,
+        };
+        authorization_feedback(&mut app, false);
+        assert!(app.failed && app.feedback.contains("QR code"));
+        assert!(
+            matches!(app.current_mut().key(press(KeyCode::Enter)), Some(Action::OpenAuthorization(Tool::Codex, _, id)) if id == "1234")
+        );
+        authorization_feedback(&mut app, true);
+        assert!(!app.failed);
+        assert!(matches!(
+            app.current_mut().key(press(KeyCode::Enter)),
+            Some(Action::Resume(Tool::Codex))
+        ));
+    }
+
+    #[test]
+    fn small_terminal_scrolls_to_the_selected_configuration() -> Result<()> {
+        let mut page = Page::new("Settings", "Choose a configuration.");
+        for i in 0..35 {
+            page.item(format!("Configuration {i}"), "", Action::Back);
+        }
+        page.key(press(KeyCode::End));
+        let app = App {
+            pages: vec![page],
+            feedback: String::new(),
+            failed: false,
+            open_on_host: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(38, 10))?;
+        term.draw(|frame| render(frame, &app))?;
+        let cells: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(cells.contains("Configuration 34"));
+        assert!(!cells.contains("Configuration 0"));
+        Ok(())
+    }
+
+    #[test]
     fn device_page_keeps_the_address_and_code_visible_on_a_small_terminal() -> Result<()> {
-        let page = authorization_page(Tool::Nyxid, nyx::Challenge {
-            url: "https://id.example/device".into(),
-            code: "NX-1234".into(),
-            request_id: "abcd".into(),
-        });
+        let page = authorization_page(
+            Tool::Nyxid,
+            nyx::Challenge {
+                url: "https://id.example/device".into(),
+                manual_url: None,
+                code: "NX-1234".into(),
+                request_id: "abcd".into(),
+            },
+        );
         let app = App {
             pages: vec![page],
             feedback: String::new(),

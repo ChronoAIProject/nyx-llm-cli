@@ -102,3 +102,29 @@ Codex 管理 `CODEX_HOME/config.toml`，默认位于 `~/.codex`；Claude Code �
 标签前失败时修复所属组件并重新生成候选。有上游嫌疑时，固定厂商或 NyxID 版本，用相同配置在 Docker 直接调用官方入口；确认上游也复现后，在其负责仓登记并修复，再用修复后的固定版本重验消费者。无法证实归属的场景保留原始现象。
 
 上传或发布失败先读取同一标签的远端 release 和文件状态，再恢复草稿。公开后若有回归，保留可复查的标签和资产，发布修正版本。需要立即恢复工作的用户可从上一稳定版本页面下载本平台二进制及 SHA256SUMS，比对校验值后运行旧二进制，保留现有档案和全局 CLI。用该版本的 profile restore 还原已备份的设置，再验证用户原入口。维护者在路线图 Issue 记录受影响平台、恢复版本与验证结果。
+
+## v0.4.0 终端交互与逐项验收
+
+起点为 v0.3.2。首次用户要能直接登录、找到现有配置并试用另一份设置。已有账号和多个 CLI 的用户要能在真正生效前取消会影响账户、全局工具或持久配置的操作。脚本继续使用同一操作层。路线图由 [#42](https://github.com/ChronoAIProject/nyx-llm-cli/issues/42) 跟踪。
+
+| 顺序 | 负责人和依赖 | 可观察结果 |
+| --- | --- | --- |
+| 1. 复现和设计 | NyxID 合同审计与 TUI 专项走查并行 | 固定旧版，分别走首次登录、返回待授权、恢复设置、登出和导入。记录造成额外按键、协议术语、猜文件名和误触的页面。 |
+| 2. 登录与浏览器 | [#43](https://github.com/ChronoAIProject/nyx-llm-cli/issues/43)，依赖实际官方客户端的登录输出 | 选择 Sign in 即打开浏览器；预填链接和手工输入码的流程均可继续原请求。浏览器不可用时保留链接和二维码。 |
+| 3. 安全变更与设置选择 | [#44](https://github.com/ChronoAIProject/nyx-llm-cli/issues/44)、[#45](https://github.com/ChronoAIProject/nyx-llm-cli/issues/45) | 确认页显示目标和影响，默认 Cancel。进入配置选择时自动保存原件，使用方向键选择档案、目录、文件及操作。同名导入保留原档案。 |
+| 4. 验收与发布 | 集成以上三项，在 Docker 创建空 HOME、已有账户和已有工具三类环境 | CLI、键盘旅程、官方客户端及发行包验证后接受候选；核对落地提交、版本标签、实际下载文件和从 v0.3.2 升级。 |
+
+### 用户功能验收清单
+
+| 实际入口 | 验收操作及观察点 | 证据位置 |
+| --- | --- | --- |
+| 无参数、tui、help、version、status | TTY 首屏、键盘焦点、返回和退出恢复终端；非 TTY 帮助；PATH 顺序、实际执行路径、包版本和当前模型 | tests/terminal.rs、tests/test_install.py、两架构发行包 |
+| install、update、auto-update；安装器启动/自更新 | 已有外部 CLI 复用并指回原来源；普通用户安装、重复安装、更新、设置更新开关；启动器离线回退，损坏文件修复 | tests/terminal.rs、tests/live.sh、tests/test_install.py |
+| instance、login、resume、logout；NyxID 账户菜单 | 配置部署地址、从工具进入登录、宿主浏览器交接、失败后扫码、查看状态；拒绝、过期、临时失败与恢复；登出前取消及明确确认后的撤销 | tests/terminal.rs、tests/identity_journey.rs、src/nyx.rs、src/ui.rs |
+| connect、services、models；供应商表单 | 选官方或 llm.aelf.dev、打开及重新打开表单、回菜单刷新；推荐与兼容协议列表，多个同名实例，读取模型或手动填写 | tests/terminal.rs、tests/identity_journey.rs、src/nyx.rs |
+| configure、history、restore、run；模型菜单 | 选择、重复、切换、取消、从历史恢复；启动并返回，传参和退出码；三款官方客户端通过模拟部署收到指定成功答复 | tests/terminal.rs、tests/vendor_journey.rs、src/state.rs |
+| profile backup/import/list；设置菜单 | 自动备份并识别外部修改、重复访问、无文件、旧命名档案；选择目录与文件，使用文件名生成标签并解决重名；键盘长列表可达 | tests/terminal.rs、src/profiles.rs、src/ui.rs |
+| profile apply/restore/run；档案详情 | 默认取消替换；确认后验证全局字节与撤销原件；临时运行另一份配置后回到应用并保留全局文件。三款官方程序实际读取档案值 | tests/terminal.rs、tests/vendor_journey.rs、tests/live.sh |
+| 安装包与发布 | Linux x86_64、arm64 分别用普通用户对组装文件执行首装及升级。发布时比对公开资产，发布后从 latest 复验 | packaging/accept-linux-release.sh、packaging/publish.sh、标签工作流 |
+
+回环测试部署提供可重复的浏览器批准、服务和模型响应。认证现场验收运行官方 NyxID 客户端；CLI/TUI 浏览器测试观察程序交接及恢复。Docker 下的 macOS 交叉包检查覆盖架构和签名。真实账户的人工批准、Darwin 原生终端和真实 Gemini 推理另计。

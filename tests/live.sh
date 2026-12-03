@@ -35,7 +35,7 @@ for tool in nyxid codex claude agy; do
     fi
     test -x "$HOME/.local/bin/$tool"
     timeout 15 nyx-llm install "$tool"
-    nyx-llm update "$tool"
+    nyx-llm update "$tool" --yes
     case "$tool" in
         nyxid) continue ;;
         codex)
@@ -85,3 +85,17 @@ for tool in nyxid codex claude agy; do
 done
 NYX_ACCEPTANCE_BIN=/usr/local/bin/nyx-llm timeout 150 /opt/checks/identity_journey --ignored --nocapture
 sha256sum --check /tmp/production-files.sha256
+
+# Existing PATH installations can come from NyxID's prefilled approval flow.
+previous=$(mktemp -d)
+archive="nyxid-cli-$(uname -m)-unknown-linux-gnu.tar.gz"
+origin=https://github.com/ChronoAIProject/NyxID/releases/download/v0.71.0
+(
+    cd "$previous"
+    curl -fsSLO "$origin/$archive"
+    curl -fsSLO "$origin/$archive.sha256"
+    sha256sum --check "$archive.sha256"
+    tar xzf "$archive" --strip-components=1 --wildcards '*/nyxid'
+)
+NYX_ACCEPTANCE_NYXID_BIN="$previous/nyxid" NYX_ACCEPTANCE_BIN=/usr/local/bin/nyx-llm \
+    timeout 150 /opt/checks/identity_journey --ignored --nocapture

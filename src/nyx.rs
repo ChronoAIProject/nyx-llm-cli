@@ -17,6 +17,16 @@ use std::{
 };
 use url::{Host, Url};
 
+#[derive(Debug)]
+pub struct SignInRejected;
+
+impl std::fmt::Display for SignInRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NyxID rejected the credentials (HTTP 401). Sign in again.")
+    }
+}
+impl std::error::Error for SignInRejected {}
+
 const DEFAULT_BASE: &str = "https://nyx-api.chrono-ai.fun";
 const PROFILE: &str = "nyx-llm";
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -49,6 +59,8 @@ impl Upstream {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Challenge {
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_url: Option<String>,
     pub code: String,
     pub request_id: String,
 }
@@ -94,6 +106,36 @@ pub fn browser_url(raw: &str) -> Result<Url> {
         "URLs cannot contain a username, password, or fragment"
     );
     Ok(url)
+}
+
+/// NyxID may use a separate web frontend for approval. Its manual link
+/// establishes that browser origin. The prefilled link can carry the public
+/// user code and requested grant preferences; the polling credential stays local.
+fn sign_in_challenge(response: &Value, deployment: &str) -> Result<Challenge> {
+    let code = field(response, "user_code")?;
+    let public_link = |raw: &str| -> Option<Url> {
+        let url = browser_url(raw).ok()?;
+        let safe = url.query_pairs().all(|(key, value)| match key.as_ref() {
+            "device_code" => false,
+            "code" | "user_code" => value == code,
+            _ => true,
+        });
+        safe.then_some(url)
+    };
+    let manual = response["verification_uri"].as_str().and_then(public_link);
+    let browser_origin = manual.as_ref().map(Url::origin)
+        .unwrap_or(browser_url(deployment)?.origin());
+    let complete = response["verification_uri_complete"].as_str()
+        .and_then(public_link)
+        .filter(|url| url.origin() == browser_origin);
+    let url = complete.as_ref().or(manual.as_ref())
+        .context("NyxID did not provide a usable sign-in page. Start sign-in again")?;
+    Ok(Challenge {
+        url: url.to_string(),
+        manual_url: manual.as_ref().filter(|page| *page != url).map(Url::to_string),
+        code: code.into(),
+        request_id: field(response, "request_id")?.into(),
+    })
 }
 
 fn canonical_base(raw: &str) -> Result<String> {
@@ -217,21 +259,7 @@ impl Nyx {
             "json",
         ])?;
         let response = login_result(&output)?;
-        let code = field(&response, "user_code")?;
-        let uri = field(&response, "verification_uri_complete")?;
-        let url = browser_url(uri)?;
-        ensure!(
-            !uri.contains(code)
-                && !url
-                    .query_pairs()
-                    .any(|(k, _)| matches!(k.as_ref(), "code" | "user_code" | "device_code")),
-            "The authorization URL must be separate from the device code"
-        );
-        let challenge = Challenge {
-            url: url.into(),
-            code: code.into(),
-            request_id: field(&response, "request_id")?.into(),
-        };
+        let challenge = sign_in_challenge(&response, &self.base)?;
         write(&self.pending_path(), &challenge)?;
         Ok(challenge)
     }
@@ -351,6 +379,10 @@ impl Nyx {
         checked_token(token.trim())
     }
 
+    pub fn has_local_session(&self) -> bool {
+        self.managed_token().is_ok()
+    }
+
     pub fn token(&self) -> Result<String> {
         if let Some(token) = env_text("NYXID_TOKEN")?.filter(|s| !s.is_empty()) {
             let destination =
@@ -387,7 +419,7 @@ impl Nyx {
         }
         .map_err(|error| match error {
             ureq::Error::Status(401, _) => {
-                anyhow::anyhow!("NyxID rejected the credentials (HTTP 401). Sign in again")
+                anyhow::Error::new(SignInRejected)
             }
             ureq::Error::Status(403, _) => {
                 anyhow::anyhow!("NyxID denied access (HTTP 403). Check the Agent Key permissions and connection scope")
@@ -407,6 +439,11 @@ impl Nyx {
             .read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= RESPONSE_LIMIT, "NyxID response exceeds 4 MiB");
         serde_json::from_slice(&bytes).context("NyxID returned invalid JSON")
+    }
+
+    pub fn check_sign_in(&self) -> Result<()> {
+        self.request(&format!("{}/api/v1/keys", self.base), None, None)?;
+        Ok(())
     }
 
     pub fn connect(&self, t: Tool, upstream: Upstream) -> Result<String> {
@@ -508,7 +545,7 @@ fn login_result(output: &Output) -> Result<Value> {
         "login_denied" => "Device authorization was denied. Start a new sign-in",
         "login_expired" => "The device code has expired. Start a new sign-in",
         "login_already_delivered" => "Authorization was already delivered. Check your sign-in status or sign in again",
-        "login_pending" | "login_rate_limited" | "login_resume_busy" => "Resume the pending authorization request later",
+        "login_pending" | "login_rate_limited" | "login_resume_busy" => "Open the sign-in page, approve the request, then choose Continue",
         "login_request_not_found" | "login_code_invalid" => "The authorization request is no longer valid. Start a new sign-in",
         "mfa_step_up_required" => "Complete multifactor authentication on the authorization page, then sign in again",
         "login_destination_mismatch" => "The requested deployment or identity differs from the original authorization",
@@ -662,6 +699,39 @@ mod tests {
     }
 
     #[test]
+    fn device_sign_in_accepts_the_issuers_prefilled_or_manual_browser_link() -> Result<()> {
+        let manual = "https://accounts.example.test/login";
+        let public_code = "ABCD-1234";
+        let complete = format!("https://accounts.example.test/approve?user_code={public_code}&key_source=new");
+        let mut response = json!({
+            "verification_uri": manual,
+            "verification_uri_complete": complete,
+            "user_code": public_code,
+            "request_id": "request",
+        });
+        let api = "https://api.example.test";
+        let accepted = sign_in_challenge(&response, api)?;
+        assert_eq!(accepted.url, complete);
+        assert_eq!(accepted.manual_url.as_deref(), Some(manual));
+        for link in [
+            "https://other.example/login?user_code=ABCD-1234",
+            "https://accounts.example.test/login?device_code=polling-secret",
+            "https://accounts.example.test/login?user_code=different",
+        ] {
+            response["verification_uri_complete"] = json!(link);
+            let fallback = sign_in_challenge(&response, api)?;
+            assert_eq!(fallback.url, manual);
+            assert!(fallback.manual_url.is_none());
+            assert_eq!(fallback.code, public_code);
+        }
+        response.as_object_mut().unwrap().remove("verification_uri_complete");
+        assert_eq!(sign_in_challenge(&response, api)?.url, manual);
+        response["verification_uri"] = json!("file:///tmp/approval");
+        assert!(sign_in_challenge(&response, api).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn managed_credential_requires_matching_profile_mode_destination_and_private_file() -> Result<()>
     {
         let dir = tempfile::tempdir()?;
@@ -735,6 +805,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let nyx = fixture(&dir)?;
         let challenge = Challenge {
+            manual_url: None,
             request_id: "handle".into(),
             code: "ABCD-1234".into(),
             url: "https://nyx.example/login".into(),
