@@ -266,7 +266,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             let status = if from_env {
                 "Using the token from NYXID_TOKEN."
             } else {
-                "Signed in to NyxID on this device."
+                "Saved NyxID sign-in on this device."
             };
             page.intro.push_str(&format!("\n{status}"));
             page.item(
@@ -427,6 +427,7 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
                 visible(&service.id)
             ),
         ),
+        Err(error) if error.is::<nyx::SignInRejected>() => return Err(error),
         Err(error) => (
             Vec::new(),
             format!(
@@ -1151,8 +1152,8 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.message("Signed in to NyxID.", false);
         }
         Action::Verify => {
-            Nyx::new(store)?.token()?;
-            app.message("Found sign-in credentials for this deployment.", false);
+            Nyx::new(store)?.check_sign_in()?;
+            app.message("NyxID confirmed your sign-in.", false);
         }
         Action::Logout => {
             let result = Nyx::new(store)?.logout()?;
@@ -1363,6 +1364,15 @@ pub fn run(store: &Store) -> Result<i32> {
                 Ok(false) => break,
                 Ok(true) => {}
                 Err(error) if screen.mode != TerminalMode::Fullscreen => return Err(error),
+                Err(error) if error.is::<nyx::SignInRejected>() => {
+                    if std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty()) {
+                        app.message("NyxID rejected NYXID_TOKEN. Update the token or unset it to use browser sign-in.", true);
+                    } else {
+                        let mut page = Page::new("Sign-in expired", "NyxID rejected this saved sign-in. Sign in again to reconnect.");
+                        page.item("Sign in again", "Open NyxID in your browser.", Action::Login(Tool::Nyxid));
+                        app.pages.push(page);
+                    }
+                }
                 Err(error) => app.message(visible(format!("{error:#}")), true),
             }
         }

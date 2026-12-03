@@ -44,8 +44,8 @@ impl Fixture {
                                 "v1"
                             };
                             if req.method() == &tiny_http::Method::Post
-                                && request["endpoint_url"]
-                                    == format!("https://llm.aelf.dev/{version}")
+                                && (request.get("endpoint_url").is_none()
+                                    || request["endpoint_url"] == format!("https://llm.aelf.dev/{version}"))
                             {
                                 (
                                     200,
@@ -88,6 +88,19 @@ impl Fixture {
             worker: Some(worker),
             base,
         })
+    }
+    fn signed_in_account(&self) -> Result<std::path::PathBuf> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let account = self.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
+            .join(format!("{:x}", Sha256::digest(self.base.as_bytes())));
+        let profile = account.join(".nyxid/profiles/nyx-llm");
+        fs::create_dir_all(&profile)?;
+        fs::write(profile.join("auth_kind"), "agent_key")?;
+        fs::write(profile.join("base_url"), &self.base)?;
+        fs::write(profile.join("token"), "test-token")?;
+        fs::set_permissions(profile.join("token"), fs::Permissions::from_mode(0o600))?;
+        Ok(account)
     }
     fn command(&self) -> Command {
         let mut cmd = Command::new(
@@ -173,11 +186,16 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         "personal-model",
     ])?;
     for model in ["sample-a", "sample-a", "sample-b"] {
-        f.call(&["configure", "codex", "--service", "work", "--model", model])?;
+        f.call(&["configure", "codex", "--service", "work", "--model", model, "--yes"])?;
     }
     let h: Vec<Value> = serde_json::from_str(&f.call(&["history", "codex", "--json"])?)?;
     assert_eq!(h.len(), 1);
-    f.call(&["restore", "codex", h[0]["snapshot_id"].as_str().unwrap()])?;
+    let snapshot = h[0]["snapshot_id"].as_str().unwrap();
+    assert!(f.call(&["history", "codex"])?.contains(snapshot));
+    let attempt = f.command().args(["restore", "codex", snapshot]).output()?;
+    assert!(!attempt.status.success());
+    assert!(f.call(&["status"])?.contains("sample-b"));
+    f.call(&["restore", "codex", snapshot, "--yes"])?;
     assert!(f.call(&["status"])?.contains("sample-a"));
     let bad = f
         .command()
@@ -340,6 +358,7 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
                 .trim(),
             format!("https://nyx.example/connect/{slug}")
         );
+        assert_eq!(fixture.call(&["connect", tool])?.trim(), format!("https://nyx.example/connect/{slug}"));
     }
     let dir = tempfile::tempdir()?;
     let mut command = fixture.command();
@@ -369,9 +388,20 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
     assert!(!dir.path().join("url").exists());
     terminal.send(b"\r")?;
     terminal.expect("My Work")?;
-    terminal.send(b"q")?;
+    // Try the alternate list, then the official endpoint in the provider picker.
+    terminal.send(b"\x1b[F\x1b[A\r")?;
+    terminal.expect("My Work")?;
+    terminal.send(b"\x1b[F\r\x1b[F\r")?;
     terminal.expect("\x1b[?1049l")?;
-    assert!(terminal.child.wait()?.success());
+    assert_eq!(terminal.child.wait()?.code(), Some(79));
+    let mut resumed = fixture.command();
+    resumed.env("NYX_LLM_BROWSER_DIR", dir.path()).env("NYX_LLM_BROWSER_RESULT", "opened");
+    let mut terminal = Pty::start(resumed)?;
+    terminal.expect("Requested the page")?;
+    terminal.send(b"\x1b[B\r")?;
+    terminal.expect("\x1b[?1049l")?;
+    assert_eq!(terminal.child.wait()?.code(), Some(79));
+    assert_eq!(fs::read_to_string(dir.path().join("url"))?, "https://nyx.example/connect/llm-openai");
     Ok(())
 }
 
@@ -455,10 +485,15 @@ fn saved_native_profile_runs_with_the_path_executable_without_changing_global_se
     let other = "model = 'alternate'\n";
     fs::create_dir_all(global.parent().unwrap())?;
     fs::write(&global, original)?;
+    let automatic = f.call(&["profile", "backup", "codex"])?;
+    assert!(automatic.contains("Saved profile"));
     f.call(&["profile", "backup", "codex", "original"])?;
     let other_file = root.join("alternate.toml");
     fs::write(&other_file, other)?;
     f.call(&["profile", "import", "codex", "alternate", other_file.to_str().unwrap()])?;
+    let imported = f.call(&["profile", "import", "codex", other_file.to_str().unwrap()])?;
+    let auto_name = imported.trim().strip_prefix("Imported profile ").unwrap();
+    assert!(f.call(&["profile", "list", "codex"])?.lines().any(|entry| entry == auto_name));
     symlink(env::current_exe()?, root.join("codex"))?;
     let session_path = root.join("session-path");
     let result = f.command().env("PATH", root)
@@ -471,11 +506,14 @@ fn saved_native_profile_runs_with_the_path_executable_without_changing_global_se
     assert_eq!(session_home.parent(), Some(root.join(".config/nyx-llm-cli/rust-v1/codex").as_path()));
     assert!(!session_home.exists());
     assert_eq!(fs::read_to_string(&global)?, original);
-    f.call(&["profile", "apply", "codex", "alternate"])?;
+    assert!(!f.command().args(["profile", "apply", "codex", "alternate"]).output()?.status.success());
+    assert_eq!(fs::read_to_string(&global)?, original);
+    let result = f.call(&["profile", "apply", "codex", "alternate", "--yes"])?;
+    let backup = result.trim().split_once("Previous configuration: ").unwrap().1;
     assert_eq!(fs::read_to_string(&global)?, other);
     let profiles = f.call(&["profile", "list", "codex"])?;
-    let backup = profiles.lines().find(|name| !["original", "alternate"].contains(name)).unwrap();
-    f.call(&["profile", "restore", "codex", backup])?;
+    assert!(profiles.lines().any(|name| name == backup));
+    f.call(&["profile", "restore", "codex", backup, "--yes"])?;
     assert_eq!(fs::read_to_string(global)?, original);
     Ok(())
 }
@@ -487,76 +525,95 @@ fn keyboard_backs_up_imports_applies_and_restores_a_global_profile() -> Result<(
     let config = root.join(".codex/config.toml");
     fs::create_dir(config.parent().unwrap())?;
     let original = b"# original settings\nmodel = 'initial'\n";
-    let later_edit = b"# edit made after the named backup\nmodel = 'revised'\n";
+    let later_edit = b"# edit made after entering the profiles page\nmodel = 'revised'\n";
     let imported = b"# imported settings\nmodel = 'work'\n";
     fs::write(&config, original)?;
-    fs::write(root.join("my settings.toml"), imported)?;
+    let start = root.join("project");
+    let source = start.join("team files");
+    fs::create_dir_all(&source)?;
+    fs::write(source.join("my settings.toml"), imported)?;
+    fs::write(source.join("unrelated.log"), "not a profile")?;
 
     let mut command = fixture.command();
-    command.env("PATH", root).current_dir(root);
+    command.env("PATH", root).current_dir(&start);
     let mut terminal = Pty::start(command)?;
     terminal.expect("NyxID")?;
-    // Select Codex, open Configuration profiles, and name the default backup.
-    terminal.send(b"\x1b[B\r\x1b[B\x1b[B\r\rOriginal settings\r")?;
-    terminal.expect("Saved profile Original settings.")?;
-
+    // Codex, then Configuration profiles. Opening the page captures the original without typing.
+    terminal.send(b"\x1b[B\r\x1b[B\x1b[B\r")?;
+    terminal.expect("Browse")?;
+    let profiles = fixture.call(&["profile", "list", "codex"])?;
+    let original_backup = profiles.lines().next().expect("one automatic backup").to_owned();
+    assert_eq!(profiles.lines().count(), 1);
     fs::write(&config, later_edit)?;
-    // The named backup is selected. Move up to Import, enter the path, then the name.
-    terminal.send(b"\x1b[A\rmy settings.toml\rWork settings\r")?;
-    terminal.expect("Saved profile Work settings.")?;
-    assert_eq!(fs::read(&config)?, later_edit);
 
+    // Use only navigation keys for the directory and then the settings file.
+    terminal.send(b"\x1b[F\r")?;
+    terminal.expect("team files")?;
+    terminal.send(b"\x1b[F\x1b[A\r")?;
+    terminal.expect("my settings.toml")?;
+    terminal.send(b"\x1b[F\x1b[A\r")?;
+    terminal.expect("Imported")?;
+    assert_eq!(fs::read(&config)?, later_edit);
     terminal.send(b"\r\r")?;
-    terminal.expect("Applied Work settings globally.")?;
+    terminal.expect("Cancel")?;
+    terminal.send(b"\r")?;
+    assert_eq!(fs::read(&config)?, later_edit);
+    terminal.send(b"\r\x1b[B\r")?;
+    terminal.expect("Applied")?;
     assert_eq!(fs::read(&config)?, imported);
 
-    // Applying a profile selects its automatic backup for an immediate undo.
-    terminal.send(b"\r\r")?;
+    // The automatic pre-switch backup is selected for immediate recovery.
+    terminal.send(b"\r\r\x1b[B\r")?;
+    terminal.expect("Applied")?;
     terminal.send(b"q")?;
     terminal.expect("\x1b[?1049l")?;
     ensure!(terminal.child.wait()?.success(), "TUI did not exit successfully");
     assert_eq!(fs::read(&config)?, later_edit);
-    let names = fixture.call(&["profile", "list", "codex"])?;
-    assert!(names.lines().any(|name| name == "Original settings"));
-    assert!(names.lines().any(|name| name == "Work settings"));
+    fixture.call(&["profile", "restore", "codex", &original_backup, "--yes"])?;
+    assert_eq!(fs::read(&config)?, original);
     Ok(())
 }
 
 #[test]
 fn device_authorization_returns_to_the_original_request_after_host_browser_handoff() -> Result<()> {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::PermissionsExt;
 
     let fixture = Fixture::start()?;
     let bin = fixture.home.path().join("bin");
     fs::create_dir(&bin)?;
-    // The persisted pending request can be opened without issuing a second login.
-    symlink(env::current_exe()?, bin.join("nyxid"))?;
     let account = fixture.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
         .join(format!("{:x}", Sha256::digest(fixture.base.as_bytes())));
     fs::create_dir_all(&account)?;
     let pending = account.join("pending.json");
     let id = "2c7e3f58-1d39-4e38-a453-7284a47601fc";
-    let url = "https://nyx.example/device";
     let code = "NYX-1234";
+    let url = "https://nyx.example/device?user_code=NYX-1234";
+    let issued = json!({"verification_uri": "https://nyx.example/device",
+        "verification_uri_complete": url, "user_code": code, "request_id": id});
+    let approved = json!({"status":"authenticated","auth":{"auth_kind":"agent_key"},"profile":"nyx-llm"});
+    fs::write(bin.join("nyxid"), format!(
+        "#!/bin/sh\nif [ \"$2\" = resume ]; then echo '{approved}'; else echo '{issued}'; fi\n"
+    ))?;
+    fs::set_permissions(bin.join("nyxid"), fs::Permissions::from_mode(0o755))?;
     let record = serde_json::to_vec(&json!({"request_id":id, "url":url, "code":code}))?;
     let handoff = tempfile::tempdir()?;
     let command = || {
         let mut command = fixture.command();
-        command.env("PATH", &bin).env("NYX_LLM_BROWSER_DIR", handoff.path());
+        command.env("PATH", &bin).env_remove("NYXID_TOKEN").env("NYX_LLM_BROWSER_DIR", handoff.path());
         command
     };
     for (browser_result, changed) in [("opened", false), ("failed", false), ("opened", true)] {
-        fs::write(&pending, &record)?;
+        if browser_result == "failed" || changed {
+            fs::write(&pending, &record)?;
+        }
         let mut terminal = Pty::start(command())?;
         terminal.expect("NyxID")?;
         terminal.send(b"\r\r")?;
-        terminal.expect(code)?;
-        terminal.send(b"\r")?;
         terminal.expect("\x1b[?1049l")?;
         assert_eq!(terminal.child.wait()?.code(), Some(79));
         assert_eq!(fs::read_to_string(handoff.path().join("url"))?, url);
-        assert_eq!(fs::read(&pending)?, record);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(&record)?);
         if changed {
             fs::remove_file(&pending)?;
         }
@@ -569,21 +626,257 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
         } else {
             terminal.expect(code)?;
             if browser_result == "opened" {
-                // Continue sign-in is selected. Move to Show QR code, then return.
-                terminal.send(b"\x1b[B\r")?;
+                // Approval creates an app-specific profile; Continue completes that original request.
+                fixture.signed_in_account()?;
+                terminal.send(b"\x1b[H\r")?;
+                terminal.expect("Signed in")?;
+                assert!(!pending.exists());
             } else {
-                // The unavailable browser leaves Open authorization page selected.
                 terminal.send(b"\x1b[F\r")?;
+                terminal.expect("█▀▀▀▀▀█")?;
+                terminal.send(b"\x1b")?;
+                terminal.expect(code)?;
+                assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(&record)?);
             }
-            terminal.expect("█▀▀▀▀▀█")?;
-            terminal.send(b"\x1b")?;
-            terminal.expect("NyxID devic")?;
-            assert_eq!(fs::read(&pending)?, record);
         }
         assert!(!handoff.path().join("url").exists());
         terminal.send(b"q")?;
         terminal.expect("\x1b[?1049l")?;
         assert!(terminal.child.wait()?.success());
     }
+    Ok(())
+}
+
+#[test]
+fn cli_changes_deployment_only_after_consent_and_keeps_it_after_invalid_input() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let command = || {
+        let mut cmd = fixture.command();
+        cmd.env_remove("NYXID_BASE_URL").env_remove("NYXID_TOKEN");
+        cmd
+    };
+    fixture.signed_in_account()?;
+    assert!(!command().args(["instance", &fixture.base]).output()?.status.success());
+    let accepted = command().args(["instance", &fixture.base, "--yes"]).output()?;
+    ensure!(accepted.status.success(), "{}", String::from_utf8_lossy(&accepted.stderr));
+    // The selected server is used by the next, independent CLI process.
+    let services = command().args(["services", "codex"]).output()?;
+    assert!(String::from_utf8(services.stdout)?.contains("work"));
+    let invalid = command().args(["instance", "invalid", "--yes"]).output()?;
+    assert!(!invalid.status.success());
+    let services = command().args(["services", "codex"]).output()?;
+    assert!(String::from_utf8(services.stdout)?.contains("work"));
+    assert!(!fixture.command().arg("tui").output()?.status.success());
+    Ok(())
+}
+
+#[test]
+fn update_respects_external_ownership_and_the_automatic_update_setting() -> Result<()> {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let fixture = Fixture::start()?;
+    let root = fixture.home.path();
+    let bin = root.join(".local/bin");
+    fs::create_dir_all(&bin)?;
+    let executable = bin.join("codex");
+    symlink(env::current_exe()?, &executable)?;
+    let reused = fixture.call(&["install", "codex"])?;
+    assert!(reused.contains(executable.to_str().unwrap()));
+    let rejected = fixture.command().args(["update", "codex"]).output()?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8(rejected.stderr)?.contains("package manager"));
+    let rejected = fixture.command().args(["auto-update", "codex", "on", "--yes"]).output()?;
+    assert!(!rejected.status.success());
+    fixture.call(&["auto-update", "codex", "off"])?;
+
+    // Model the release installer's durable receipt. The live journey exercises its creation.
+    let attributes = executable.metadata()?;
+    let tool_state = root.join(".config/nyx-llm-cli/rust-v1/codex");
+    fs::create_dir_all(&tool_state)?;
+    let receipt = json!({
+        "path": executable.canonicalize()?,
+        "device": attributes.dev(), "inode": attributes.ino(),
+        "ctime": [attributes.ctime(), attributes.ctime_nsec()],
+        "installed_at": 1
+    });
+    fs::write(tool_state.join("user-install.json"), serde_json::to_vec(&receipt)?)?;
+    let rejected = fixture.command().args(["auto-update", "codex", "on"]).output()?;
+    assert!(!rejected.status.success());
+    assert!(fixture.call(&["status"])?.contains("Auto-update: off"));
+    fixture.call(&["--yes", "auto-update", "codex", "on"])?;
+    assert!(fixture.call(&["status"])?.contains("Auto-update: on"));
+    fixture.call(&["auto-update", "codex", "off"])?;
+    assert!(fixture.call(&["status"])?.contains("Auto-update: off"));
+    Ok(())
+}
+
+#[test]
+fn unfocused_or_cancelled_confirmation_preserves_the_pending_account() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::start()?;
+    let root = fixture.home.path();
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    symlink("/bin/true", bin.join("nyxid"))?;
+    let account = fixture.signed_in_account()?;
+    let pending = account.join("pending.json");
+    fs::write(&pending, serde_json::to_vec(&json!({
+        "request_id": "dff2dea4-49b7-4ecf-9d09-4d046201d735",
+        "url": format!("{}/approve", fixture.base), "code":"NYX-TEST"
+    }))?)?;
+    let command = || {
+        let mut cmd = fixture.command();
+        cmd.env("PATH", &bin).env_remove("NYXID_TOKEN");
+        cmd
+    };
+    let refused = command().arg("logout").output()?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("--yes"));
+    assert!(pending.exists());
+    let mut interactive = command();
+    interactive.arg("logout");
+    let mut terminal = Pty::start(interactive)?;
+    terminal.expect("[y/N]")?;
+    terminal.send(b"\r")?;
+    terminal.child.wait()?;
+    assert!(pending.exists());
+
+    let mut tui = command();
+    tui.arg("tui");
+    let mut terminal = Pty::start(tui)?;
+    terminal.expect("NyxID")?;
+    terminal.send(b"\r\x1b[F\r")?;
+    terminal.expect("Cancel")?;
+    terminal.send(b"\r")?;
+    assert!(pending.exists());
+    terminal.send(b"\r")?;
+    terminal.expect("Cancel")?;
+    terminal.send(b"\x1b")?;
+    terminal.expect("status")?;
+    assert!(pending.exists());
+    terminal.send(b"\r\x1b[B\r")?;
+    terminal.expect("Signed out")?;
+    terminal.send(b"q")?;
+    assert!(terminal.child.wait()?.success());
+    assert!(!pending.exists());
+    Ok(())
+}
+
+#[test]
+fn keyboard_installs_updates_and_runs_the_client_with_a_model_or_a_saved_profile() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let fixture = Fixture::start()?;
+    let root = fixture.home.path();
+    let mock_bin = root.join("mock-download");
+    fs::create_dir(&mock_bin)?;
+    // The native installer consumes an HTTPS download. Supply a local shell installer instead.
+    fs::write(mock_bin.join("curl"), r#"#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+cp "$0-installer" "$2"
+"#)?;
+    fs::write(mock_bin.join("curl-installer"), r#"#!/bin/sh
+mkdir -p "$HOME/.local/bin"
+printf '%s\n' '#!/bin/sh' 'echo vendor-started "$@"' > "$HOME/.local/bin/codex"
+chmod 700 "$HOME/.local/bin/codex"
+"#)?;
+    fs::set_permissions(mock_bin.join("curl"), fs::Permissions::from_mode(0o755))?;
+    let global = root.join(".codex/config.toml");
+    fs::create_dir(global.parent().unwrap())?;
+    fs::write(&global, "# original\n")?;
+    let mut command = fixture.command();
+    command.env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()));
+    let mut tui = Pty::start(command)?;
+    tui.expect("NyxID")?;
+    tui.send(b"\x1b[B\r\r")?;
+    tui.expect("is ready.")?;
+    let installed = root.join(".local/bin/codex");
+    let first = installed.metadata()?.ino();
+
+    // Update is just above auto-update. Enter cancels by default, Down confirms.
+    tui.send(b"\x1b[F\x1b[A\r\r")?;
+    assert_eq!(installed.metadata()?.ino(), first);
+    tui.send(b"\r\x1b[B\r")?;
+    tui.expect("is ready.")?;
+    assert_ne!(installed.metadata()?.ino(), first);
+    tui.send(b"\x1b[F\r\x1b[B\r")?;
+    tui.expect("enabled")?;
+    assert!(fixture.call(&["status"])?.contains("Auto-update: on"));
+    tui.send(b"\x1b[F\r")?;
+    tui.expect("disabled")?;
+
+    // Pick a model, change it via manual entry and restore the first selection.
+    tui.send(b"\x1b[H\r\r\r")?;
+    tui.expect("Applied model")?;
+    assert!(fixture.call(&["status"])?.contains("sample-a"));
+    tui.send(b"\x1b[H\r")?;
+    tui.expect("exited with status 0")?;
+    tui.send(b"\x1b[B\r\r\x1b[F\rmanual-model\r")?;
+    tui.expect("Switch Codex model?")?;
+    tui.send(b"\x1b[B\r")?;
+    tui.expect("manual-model")?;
+    assert!(fixture.call(&["status"])?.contains("manual-model"));
+    tui.send(b"\x1b[F\x1b[A\x1b[A\r\r")?;
+    tui.expect("Cancel")?;
+    tui.send(b"\x1b[B\r")?;
+    tui.expect("Restored")?;
+    assert!(fixture.call(&["status"])?.contains("sample-a"));
+
+    tui.send(b"\x1b[H\x1b[B\x1b[B\r\r\r")?;
+    tui.expect("exited with status 0")?;
+    tui.send(b"q")?;
+    assert!(tui.child.wait()?.success());
+    assert_eq!(fs::read(&global)?, b"# original\n");
+    let backup = fixture.call(&["profile", "list", "codex"])?;
+    let name = backup.lines().next().unwrap();
+    assert!(fixture.call(&["profile", "run", "codex", name, "--yes", "-y"])?.contains("--yes -y"));
+    assert!(fixture.call(&["run", "codex", "--yes", "-y"])?.contains("--yes -y"));
+    Ok(())
+}
+
+#[test]
+fn keyboard_checks_account_and_switches_servers_with_explicit_confirmation() -> Result<()> {
+    let fixture = Fixture::start()?;
+    fixture.signed_in_account()?;
+    let command = || {
+        let mut cmd = fixture.command();
+        cmd.env_remove("NYXID_BASE_URL").env_remove("NYXID_TOKEN");
+        cmd
+    };
+    let accepted = command().args(["instance", &fixture.base, "--yes"]).output()?;
+    assert!(accepted.status.success());
+    let second = Fixture::start()?;
+    let mut tui = Pty::start(command())?;
+    tui.expect("NyxID")?;
+    tui.send(b"\r\r")?;
+    tui.expect("confirmed")?;
+    // The last choice is Sign out. Choose the previous item to edit the server address.
+    tui.send(b"\x1b[F\x1b[A\r\x15")?;
+    tui.send(second.base.as_bytes())?;
+    tui.send(b"\r")?;
+    tui.expect("Cancel")?;
+    tui.send(b"\r")?;
+    let persisted = fixture.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/instance.json");
+    assert_eq!(serde_json::from_slice::<String>(&fs::read(&persisted)?)?, fixture.base);
+    tui.send(b"\r\x1b[B\r")?;
+    tui.expect("saved.")?;
+    tui.send(b"q")?;
+    assert!(tui.child.wait()?.success());
+    assert_eq!(serde_json::from_slice::<String>(&fs::read(persisted)?)?, second.base);
+    Ok(())
+}
+
+#[test]
+fn account_status_rejects_a_revoked_key_and_keeps_a_way_to_sign_in() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let account = fixture.signed_in_account()?;
+    let token = account.join(".nyxid/profiles/nyx-llm/token");
+    fs::write(&token, "revoked-fixture-key")?;
+    let mut cmd = fixture.command();
+    cmd.env_remove("NYXID_TOKEN");
+    let mut tui = Pty::start(cmd)?;
+    tui.expect("NyxID")?;
+    tui.send(b"\r\r")?;
+    tui.expect("401")?;
+    tui.send(b"q")?;
+    assert!(tui.child.wait()?.success());
     Ok(())
 }

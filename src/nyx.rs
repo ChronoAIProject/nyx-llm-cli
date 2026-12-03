@@ -17,6 +17,16 @@ use std::{
 };
 use url::{Host, Url};
 
+#[derive(Debug)]
+pub struct SignInRejected;
+
+impl std::fmt::Display for SignInRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NyxID rejected the credentials (HTTP 401). Sign in again.")
+    }
+}
+impl std::error::Error for SignInRejected {}
+
 const DEFAULT_BASE: &str = "https://nyx-api.chrono-ai.fun";
 const PROFILE: &str = "nyx-llm";
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -406,7 +416,7 @@ impl Nyx {
         }
         .map_err(|error| match error {
             ureq::Error::Status(401, _) => {
-                anyhow::anyhow!("NyxID rejected the credentials (HTTP 401). Sign in again")
+                anyhow::Error::new(SignInRejected)
             }
             ureq::Error::Status(403, _) => {
                 anyhow::anyhow!("NyxID denied access (HTTP 403). Check the Agent Key permissions and connection scope")
@@ -426,6 +436,11 @@ impl Nyx {
             .read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= RESPONSE_LIMIT, "NyxID response exceeds 4 MiB");
         serde_json::from_slice(&bytes).context("NyxID returned invalid JSON")
+    }
+
+    pub fn check_sign_in(&self) -> Result<()> {
+        self.request(&format!("{}/api/v1/keys", self.base), None, None)?;
+        Ok(())
     }
 
     pub fn connect(&self, t: Tool, upstream: Upstream) -> Result<String> {
