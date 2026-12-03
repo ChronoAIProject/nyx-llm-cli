@@ -870,13 +870,25 @@ fn account_status_rejects_a_revoked_key_and_keeps_a_way_to_sign_in() -> Result<(
     let account = fixture.signed_in_account()?;
     let token = account.join(".nyxid/profiles/nyx-llm/token");
     fs::write(&token, "revoked-fixture-key")?;
+    use std::os::unix::fs::PermissionsExt;
+    let bin = fixture.home.path().join("bin");
+    fs::create_dir(&bin)?;
+    let expected = format!("{}/approve?user_code=UX-TEST", fixture.base);
+    let issued = json!({"verification_uri":format!("{}/approve", fixture.base),
+        "verification_uri_complete":&expected,"request_id":"abcdef12","user_code":"UX-TEST"});
+    fs::write(bin.join("nyxid"), format!("#!/bin/sh\necho '{issued}'\n"))?;
+    fs::set_permissions(bin.join("nyxid"), fs::Permissions::from_mode(0o755))?;
+    let handoff = tempfile::tempdir()?;
     let mut cmd = fixture.command();
-    cmd.env_remove("NYXID_TOKEN");
+    cmd.env_remove("NYXID_TOKEN").env("PATH", &bin)
+        .env("NYX_LLM_BROWSER_DIR", handoff.path());
     let mut tui = Pty::start(cmd)?;
     tui.expect("NyxID")?;
     tui.send(b"\r\r")?;
-    tui.expect("401")?;
-    tui.send(b"q")?;
-    assert!(tui.child.wait()?.success());
+    tui.expect("Sign in again")?;
+    tui.send(b"\r")?;
+    tui.expect("\x1b[?1049l")?;
+    assert_eq!(tui.child.wait()?.code(), Some(79));
+    assert_eq!(fs::read_to_string(handoff.path().join("url"))?, expected);
     Ok(())
 }
