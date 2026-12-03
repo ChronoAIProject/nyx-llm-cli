@@ -20,8 +20,8 @@ fn config_location(tool: Tool) -> Result<(&'static str, &'static str, &'static s
     })
 }
 
-fn global_config(tool: Tool) -> Result<PathBuf> {
-    let (variable, default_dir, filename) = config_location(tool)?;
+pub(crate) fn global_config_dir(tool: Tool) -> Result<PathBuf> {
+    let (variable, default_dir, _) = config_location(tool)?;
     let dir = match env::var_os(variable).filter(|v| !v.is_empty()) {
         Some(value) => {
             let path = PathBuf::from(value);
@@ -34,7 +34,12 @@ fn global_config(tool: Tool) -> Result<PathBuf> {
         }
         None => PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(default_dir),
     };
-    Ok(std::path::absolute(dir.join(filename))?)
+    Ok(std::path::absolute(dir)?)
+}
+
+fn global_config(tool: Tool) -> Result<PathBuf> {
+    let (_, _, filename) = config_location(tool)?;
+    Ok(global_config_dir(tool)?.join(filename))
 }
 
 // Resolve existing dotfile links, including links in parent directories. Resolve

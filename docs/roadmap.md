@@ -75,7 +75,7 @@ Codex 管理 `CODEX_HOME/config.toml`，默认位于 `~/.codex`；Claude Code �
 | 阶段 | 负责人及输入 | 可交付结果与进入下一步的条件 |
 | --- | --- | --- |
 | 1. 固定基线 | 发布维护者，v0.3.1 标签、公开安装包及现有检查 | 在 Docker 普通用户目录重现具体失败。记下版本、入口、退出状态、实际文件以及预期结果。记录尚无复现的用户报告。 |
-| 2. 并行修复 | [安装器 #38](https://github.com/ChronoAIProject/nyx-llm-cli/issues/38)、[设备授权 #36](https://github.com/ChronoAIProject/nyx-llm-cli/issues/36)、[官方客户端 #35](https://github.com/ChronoAIProject/nyx-llm-cli/issues/35)、[Codex 相对路径 #40](https://github.com/ChronoAIProject/nyx-llm-cli/issues/40) | 安装和升级可恢复，Docker 能交接授权页，三款 CLI 各有一个可观察的命名设置效果。安装器以调用者工作目录解析 CODEX_HOME。各项独立复验后集成。 |
+| 2. 并行修复 | [安装器 #38](https://github.com/ChronoAIProject/nyx-llm-cli/issues/38)、[设备授权 #36](https://github.com/ChronoAIProject/nyx-llm-cli/issues/36)、[官方客户端 #35](https://github.com/ChronoAIProject/nyx-llm-cli/issues/35)、[正常回复 #41](https://github.com/ChronoAIProject/nyx-llm-cli/issues/41)、[Codex 相对路径 #40](https://github.com/ChronoAIProject/nyx-llm-cli/issues/40) | 安装和升级可恢复，Docker 能交接授权页，三款 CLI 各有一个可观察的命名设置效果。安装器以调用者工作目录解析 CODEX_HOME。各项独立复验后集成。 |
 | 3. 候选验收 | 发布维护者，[发行物 #37](https://github.com/ChronoAIProject/nyx-llm-cli/issues/37)，所有修复的集成提交 | 在隔离 Docker 执行下表用例。用 workflow_dispatch 在候选分支组装发行物，运行与标签相同的双架构安装验收。修复失败后重验受影响的候选。 |
 | 4. 合并与打标 | 负责仓 dev、已验候选 SHA、Cargo 版本 | 通过 PR 必需检查并核对落地树，确认版本标签空闲，将标签指向已核实的提交。已使用标签保留原提交。 |
 | 5. 发布与核验 | 标签工作流，两个 Linux 架构验收结果和 macOS 包检查 | 核对标签与 Cargo 版本、五个文件与验收字节一致后发布草稿。通过公开下载入口实际安装，验证从上一个稳定版升级、CLI 选择和配置恢复，回填 Issue。 |
@@ -89,7 +89,7 @@ Codex 管理 `CODEX_HOME/config.toml`，默认位于 `~/.codex`；Claude Code �
 | 连接、选择和恢复模型 | 离线接口与 PTY、官方 NyxID + 测试部署 | 按协议及实例选连接。初次添加打开所选供应商的填写页，返回后读取连接。恢复先前模型和重复选择验证持久状态。 |
 | 备份、导入、全局切换和撤销 | 离线 Rust/PTY、组装后的 Linux 安装包 | 保留用户设置字节、模式、合法的符号链接及原来缺失的状态。覆盖并发切换和重试，撤销读回切换前的原件。 |
 | 当前工作目录中单次启动指定配置 | 离线进程测试、联网官方客户端 | 使用同一个 PATH 可执行文件，透传参数、退出状态并清理会话。客户端从档案读取可区别于全局配置的设置，最终全局设置与原件相同。 |
-| NyxID 路由模式 | 三款真实客户端 + Docker 回环测试服务 | 核对请求协议、模型、路径及授权。此检查的终点为本地测试服务。生产上游推理按有授权且服务可用的部署另记；本次 Gemini 真实上游按用户要求跳过。 |
+| NyxID 路由模式 | 三款真实客户端 + Docker 回环测试服务 | 核对协议、模型、路径和授权，要求测试服务返回的指定文本出现在客户端输出中，进程正常退出。此检查的终点为本地测试服务。生产上游推理按有授权且服务可用的部署另记；本次 Gemini 真实上游按用户要求跳过。 |
 | 普通用户安装、更新、故障恢复 | Docker 安装器用例、双架构包验收 | 可从空目录安装、从前一公开版升级；已有设置可恢复。损坏下载、离线启动、同版修复、安装中断可重试。运行中的客户端受现有锁保护。 |
 | Linux 原生产物 | x86_64 和 arm64 原生 Linux runner 上的 Docker | 校验编译出的文件和组装清单；把候选安装脚本和真实二进制交付给普通用户，在两个独立 HOME 中分别首装及升级。 |
 | macOS arm64 | Linux Docker 交叉构建与包检查、安装器平台选择用例 | 校验 Mach-O 架构、最低系统版本、签名和包权限。Darwin 内核上的实际终端、Finder、Keychain 交互需单列实测结果；当前 Docker 流程只提供静态和平台选择证据。 |
