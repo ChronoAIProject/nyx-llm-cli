@@ -521,3 +521,69 @@ fn keyboard_backs_up_imports_applies_and_restores_a_global_profile() -> Result<(
     assert!(names.lines().any(|name| name == "Work settings"));
     Ok(())
 }
+
+#[test]
+fn device_authorization_returns_to_the_original_request_after_host_browser_handoff() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::start()?;
+    let bin = fixture.home.path().join("bin");
+    fs::create_dir(&bin)?;
+    // The persisted pending request can be opened without issuing a second login.
+    symlink(env::current_exe()?, bin.join("nyxid"))?;
+    let account = fixture.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
+        .join(format!("{:x}", Sha256::digest(fixture.base.as_bytes())));
+    fs::create_dir_all(&account)?;
+    let pending = account.join("pending.json");
+    let id = "2c7e3f58-1d39-4e38-a453-7284a47601fc";
+    let url = "https://nyx.example/device";
+    let code = "NYX-1234";
+    let record = serde_json::to_vec(&json!({"request_id":id, "url":url, "code":code}))?;
+    let handoff = tempfile::tempdir()?;
+    let command = || {
+        let mut command = fixture.command();
+        command.env("PATH", &bin).env("NYX_LLM_BROWSER_DIR", handoff.path());
+        command
+    };
+    for (browser_result, changed) in [("opened", false), ("failed", false), ("opened", true)] {
+        fs::write(&pending, &record)?;
+        let mut terminal = Pty::start(command())?;
+        terminal.expect("NyxID")?;
+        terminal.send(b"\r\r")?;
+        terminal.expect(code)?;
+        terminal.send(b"\r")?;
+        terminal.expect("\x1b[?1049l")?;
+        assert_eq!(terminal.child.wait()?.code(), Some(79));
+        assert_eq!(fs::read_to_string(handoff.path().join("url"))?, url);
+        assert_eq!(fs::read(&pending)?, record);
+        if changed {
+            fs::remove_file(&pending)?;
+        }
+        let mut resumed = command();
+        resumed.env("NYX_LLM_BROWSER_RESULT", browser_result);
+        let mut terminal = Pty::start(resumed)?;
+        if changed {
+            terminal.expect("no longer pending")?;
+            assert!(!pending.exists());
+        } else {
+            terminal.expect(code)?;
+            if browser_result == "opened" {
+                // Continue sign-in is selected. Move to Show QR code, then return.
+                terminal.send(b"\x1b[B\r")?;
+            } else {
+                // The unavailable browser leaves Open authorization page selected.
+                terminal.send(b"\x1b[F\r")?;
+            }
+            terminal.expect("█▀▀▀▀▀█")?;
+            terminal.send(b"\x1b")?;
+            terminal.expect("NyxID devic")?;
+            assert_eq!(fs::read(&pending)?, record);
+        }
+        assert!(!handoff.path().join("url").exists());
+        terminal.send(b"q")?;
+        terminal.expect("\x1b[?1049l")?;
+        assert!(terminal.child.wait()?.success());
+    }
+    Ok(())
+}

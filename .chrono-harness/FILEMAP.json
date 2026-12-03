@@ -634,7 +634,12 @@
       "owner": "launcher",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
     },
     {
       "path": "scripts/docker-live-test.sh",
@@ -772,6 +777,18 @@
     },
     {
       "path": "tests/test_install.py",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
+    },
+    {
+      "path": "tests/test_publish.py",
       "owner": "launcher",
       "surface": "product",
       "cost": "unmeasured",

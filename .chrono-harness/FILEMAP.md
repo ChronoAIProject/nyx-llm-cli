@@ -34,3 +34,4 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | .github/workflows/nyx-llm-cli.yml | 发布维护者，版本标签、Cargo 清单、Docker 验收、三个原生二进制 | 手动运行提供预览工件，推送版本标签后发布 GitHub Release | 两个 Linux 架构原生执行，Mac 二进制在构建容器内静态校验 |
 | packaging/accept-linux-release.sh | 已组装的安装器、完整清单、本平台发行物和上一个公开版本 | release CI 在两个 Linux 架构的普通用户 Docker 中验证安装、升级和配置往返 | 每架构一个禁网容器，墙钟成本由对应作业报告 |
 | packaging/publish.sh | 已验收的五个发行文件、提交和标签 | GitHub Release 草稿恢复、下载比对及公开版本核验 | 每次发布下载草稿和公开资产各一次 |
+| tests/test_publish.py | 模拟 GitHub 草稿与已公开资产 | Docker 检查发布脚本的中断重入、字节比较和公开版本保护 | 离线验收，隔离目录 |
