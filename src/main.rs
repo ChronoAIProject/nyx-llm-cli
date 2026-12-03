@@ -352,6 +352,9 @@ fn execute(app: App) -> Result<i32> {
                 "Sign-in URL: {}\nDevice code: {}",
                 challenge.url, challenge.code
             );
+            if let Some(manual) = challenge.manual_url {
+                println!("If the link fails, enter the code at {manual}");
+            }
             io::stdout().flush()?;
             if !no_wait {
                 nyx.resume()?;

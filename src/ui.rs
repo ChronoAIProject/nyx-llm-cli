@@ -44,7 +44,7 @@ enum Action {
     Providers(Tool),
     Connect(Tool, Upstream),
     OpenForm(Tool, String),
-    OpenAuthorization(Tool, nyx::Challenge),
+    OpenAuthorization(Tool, String, String),
     Qr(String, Option<String>),
     Models(Tool, Rc<Service>),
     Manual(Tool, Rc<Service>),
@@ -864,8 +864,15 @@ fn authorization_page(tool: Tool, challenge: nyx::Challenge) -> Page {
     page.item(
         "Open browser",
         "Reopen your current sign-in request.",
-        Action::OpenAuthorization(tool, challenge.clone()),
+        Action::OpenAuthorization(tool, challenge.url.clone(), challenge.request_id.clone()),
     );
+    if let Some(manual) = challenge.manual_url {
+        page.item(
+            "Open manual sign-in page",
+            format!("If the first link fails, enter the code at {}", visible(&manual)),
+            Action::OpenAuthorization(tool, manual, challenge.request_id),
+        );
+    }
     page.item(
         "Show QR code",
         "Open the sign-in page on your phone. Enter the code if prompted.",
@@ -897,11 +904,11 @@ fn open_form(app: &mut App, tool: Tool, url: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn open_authorization(app: &mut App, tool: Tool, challenge: &nyx::Challenge) -> Result<bool> {
-    if handoff_to_browser(app, tool, &challenge.url, Some(&challenge.request_id))? {
+fn open_authorization(app: &mut App, tool: Tool, url: &str, request_id: &str) -> Result<bool> {
+    if handoff_to_browser(app, tool, url, Some(request_id))? {
         return Ok(false);
     }
-    authorization_feedback(app, open_browser(&challenge.url).is_ok());
+    authorization_feedback(app, open_browser(url).is_ok());
     Ok(true)
 }
 
@@ -1137,10 +1144,10 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 Nyx::new(store)?.login()
             })?;
             app.pages.push(authorization_page(tool, challenge.clone()));
-            return open_authorization(app, tool, &challenge);
+            return open_authorization(app, tool, &challenge.url, &challenge.request_id);
         }
-        Action::OpenAuthorization(tool, challenge) => {
-            return open_authorization(app, tool, &challenge);
+        Action::OpenAuthorization(tool, url, id) => {
+            return open_authorization(app, tool, &url, &id);
         }
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
         Action::Resume(tool) => {
@@ -1332,7 +1339,9 @@ pub fn run(store: &Store) -> Result<i32> {
             let id = std::fs::read_to_string(&request)?;
             std::fs::remove_file(request)?;
             let pending = Nyx::new(store)?.pending_challenge()?;
-            if let Some(challenge) = pending.filter(|c| c.request_id == id && c.url == url) {
+            if let Some(challenge) = pending.filter(|c| {
+                c.request_id == id && (c.url == url || c.manual_url.as_deref() == Some(url.as_str()))
+            }) {
                 app.pages.push(authorization_page(tool, challenge));
                 authorization_feedback(&mut app, result == "opened");
             } else {
@@ -1551,6 +1560,7 @@ mod tests {
     fn browser_result_keeps_the_original_request_and_focuses_the_next_step() {
         let request = nyx::Challenge {
             url: "https://id.example/sign-in".into(),
+            manual_url: None,
             code: "ABC-123".into(),
             request_id: "1234".into(),
         };
@@ -1563,7 +1573,7 @@ mod tests {
         authorization_feedback(&mut app, false);
         assert!(app.failed && app.feedback.contains("QR code"));
         assert!(
-            matches!(app.current_mut().key(press(KeyCode::Enter)), Some(Action::OpenAuthorization(Tool::Codex, c)) if c.request_id == "1234")
+            matches!(app.current_mut().key(press(KeyCode::Enter)), Some(Action::OpenAuthorization(Tool::Codex, _, id)) if id == "1234")
         );
         authorization_feedback(&mut app, true);
         assert!(!app.failed);
@@ -1606,6 +1616,7 @@ mod tests {
             Tool::Nyxid,
             nyx::Challenge {
                 url: "https://id.example/device".into(),
+                manual_url: None,
                 code: "NX-1234".into(),
                 request_id: "abcd".into(),
             },

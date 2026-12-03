@@ -59,6 +59,8 @@ impl Upstream {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Challenge {
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_url: Option<String>,
     pub code: String,
     pub request_id: String,
 }
@@ -126,10 +128,11 @@ fn sign_in_challenge(response: &Value, deployment: &str) -> Result<Challenge> {
     let complete = response["verification_uri_complete"].as_str()
         .and_then(public_link)
         .filter(|url| url.origin() == browser_origin);
-    let url = complete.or(manual)
+    let url = complete.as_ref().or(manual.as_ref())
         .context("NyxID did not provide a usable sign-in page. Start sign-in again")?;
     Ok(Challenge {
-        url: url.into(),
+        url: url.to_string(),
+        manual_url: manual.as_ref().filter(|page| *page != url).map(Url::to_string),
         code: code.into(),
         request_id: field(response, "request_id")?.into(),
     })
@@ -699,7 +702,7 @@ mod tests {
     fn device_sign_in_accepts_the_issuers_prefilled_or_manual_browser_link() -> Result<()> {
         let manual = "https://accounts.example.test/login";
         let public_code = "ABCD-1234";
-        let complete = format!("{manual}?user_code={public_code}&key_source=new");
+        let complete = format!("https://accounts.example.test/approve?user_code={public_code}&key_source=new");
         let mut response = json!({
             "verification_uri": manual,
             "verification_uri_complete": complete,
@@ -707,7 +710,9 @@ mod tests {
             "request_id": "request",
         });
         let api = "https://api.example.test";
-        assert_eq!(sign_in_challenge(&response, api)?.url, complete);
+        let accepted = sign_in_challenge(&response, api)?;
+        assert_eq!(accepted.url, complete);
+        assert_eq!(accepted.manual_url.as_deref(), Some(manual));
         for link in [
             "https://other.example/login?user_code=ABCD-1234",
             "https://accounts.example.test/login?device_code=polling-secret",
@@ -716,6 +721,7 @@ mod tests {
             response["verification_uri_complete"] = json!(link);
             let fallback = sign_in_challenge(&response, api)?;
             assert_eq!(fallback.url, manual);
+            assert!(fallback.manual_url.is_none());
             assert_eq!(fallback.code, public_code);
         }
         response.as_object_mut().unwrap().remove("verification_uri_complete");
@@ -799,6 +805,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let nyx = fixture(&dir)?;
         let challenge = Challenge {
+            manual_url: None,
             request_id: "handle".into(),
             code: "ABCD-1234".into(),
             url: "https://nyx.example/login".into(),

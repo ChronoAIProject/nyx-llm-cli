@@ -589,7 +589,8 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
     let id = "2c7e3f58-1d39-4e38-a453-7284a47601fc";
     let code = "NYX-1234";
     let url = "https://nyx.example/device?user_code=NYX-1234";
-    let issued = json!({"verification_uri": "https://nyx.example/device",
+    let manual = "https://nyx.example/manual-entry";
+    let issued = json!({"verification_uri": manual,
         "verification_uri_complete": url, "user_code": code, "request_id": id});
     let approved = json!({"status":"authenticated","auth":{"auth_kind":"agent_key"},"profile":"nyx-llm"});
     fs::write(bin.join("nyxid"), format!(
@@ -597,6 +598,7 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
     ))?;
     fs::set_permissions(bin.join("nyxid"), fs::Permissions::from_mode(0o755))?;
     let record = serde_json::to_vec(&json!({"request_id":id, "url":url, "code":code}))?;
+    let current_record = serde_json::to_vec(&json!({"request_id":id, "url":url, "code":code, "manual_url":manual}))?;
     let handoff = tempfile::tempdir()?;
     let command = || {
         let mut command = fixture.command();
@@ -604,16 +606,20 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
         command
     };
     for (browser_result, changed) in [("opened", false), ("failed", false), ("opened", true)] {
-        if browser_result == "failed" || changed {
+        let expected_record = if browser_result == "failed" || changed {
+            // Requests saved by an earlier version have only the original link.
             fs::write(&pending, &record)?;
-        }
+            &record
+        } else {
+            &current_record
+        };
         let mut terminal = Pty::start(command())?;
         terminal.expect("NyxID")?;
         terminal.send(b"\r\r")?;
         terminal.expect("\x1b[?1049l")?;
         assert_eq!(terminal.child.wait()?.code(), Some(79));
         assert_eq!(fs::read_to_string(handoff.path().join("url"))?, url);
-        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(&record)?);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(expected_record)?);
         if changed {
             fs::remove_file(&pending)?;
         }
@@ -626,6 +632,19 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
         } else {
             terminal.expect(code)?;
             if browser_result == "opened" {
+                let cli = command().args(["login", "--no-wait"]).output()?;
+                assert!(cli.status.success());
+                let printed = String::from_utf8(cli.stdout)?;
+                assert!(printed.contains(&format!("If the link fails, enter the code at {manual}")));
+                terminal.send(b"\x1b[H\x1b[B\x1b[B\r")?;
+                terminal.expect("\x1b[?1049l")?;
+                assert_eq!(terminal.child.wait()?.code(), Some(79));
+                assert_eq!(fs::read_to_string(handoff.path().join("url"))?, manual);
+                assert_eq!(fs::read_to_string(handoff.path().join("request"))?, id);
+                let mut resumed = command();
+                resumed.env("NYX_LLM_BROWSER_RESULT", "opened");
+                terminal = Pty::start(resumed)?;
+                terminal.expect(code)?;
                 // Approval creates an app-specific profile; Continue completes that original request.
                 fixture.signed_in_account()?;
                 terminal.send(b"\x1b[H\r")?;
@@ -636,7 +655,7 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
                 terminal.expect("█▀▀▀▀▀█")?;
                 terminal.send(b"\x1b")?;
                 terminal.expect(code)?;
-                assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(&record)?);
+                assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(expected_record)?);
             }
         }
         assert!(!handoff.path().join("url").exists());
