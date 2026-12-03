@@ -146,7 +146,7 @@ fn cli(bin: &Path, home: &Path, base: &str, args: &[&str], success: bool) -> Res
     Ok(result)
 }
 
-fn journey(bin: &Path, home: &Path, base: &str) -> Result<()> {
+fn journey(bin: &Path, home: &Path, base: &str, prefilled: bool) -> Result<()> {
     for (n, expected) in [
         (1, "login_denied"),
         (2, "login_expired"),
@@ -171,8 +171,8 @@ fn journey(bin: &Path, home: &Path, base: &str) -> Result<()> {
             login
                 .lines()
                 .any(|s| s.contains(&code) && !s.contains("://"))
-                && !link.contains(&code),
-            "device code must be separate"
+                && url.query_pairs().any(|(key, value)| key == "user_code" && value == code) == prefilled,
+            "the sign-in page and manual code did not match the official client's grant"
         );
         ensure!(
             cli(bin, home, base, &["login", "--no-wait"], true)? == login,
@@ -234,17 +234,22 @@ fn journey(bin: &Path, home: &Path, base: &str) -> Result<()> {
         ],
         true,
     )?;
-    cli(bin, home, base, &["logout"], true)?;
+    cli(bin, home, base, &["logout"], false)?;
+    ensure!(cli(bin, home, base, &["services", "codex"], true)?.contains("work"), "cancelling sign-out lost the account");
+    cli(bin, home, base, &["logout", "--yes"], true)?;
     cli(bin, home, base, &["services", "codex"], false)?;
     Ok(())
 }
 
 #[test]
-#[ignore = "requires the official v0.78.0 NyxID binary installed in the disposable live image"]
+#[ignore = "requires an official NyxID binary in the disposable live image"]
 fn official_device_login_and_first_connection() -> Result<()> {
     let bin =
         PathBuf::from(env::var_os("NYX_ACCEPTANCE_BIN").context("NYX_ACCEPTANCE_BIN is required")?);
-    let installed = PathBuf::from(env::var_os("HOME").context("HOME")?).join(".local/bin/nyxid");
+    let installed = match env::var_os("NYX_ACCEPTANCE_NYXID_BIN") {
+        Some(binary) => PathBuf::from(binary),
+        None => PathBuf::from(env::var_os("HOME").context("HOME")?).join(".local/bin/nyxid"),
+    };
     let home = tempfile::tempdir()?;
     let release = home.path().join(".local/bin");
     fs::create_dir_all(&release)?;
@@ -254,10 +259,13 @@ fn official_device_login_and_first_connection() -> Result<()> {
         .env_clear()
         .env("HOME", home.path())
         .output()?;
-    ensure!(
-        version.status.success() && String::from_utf8_lossy(&version.stdout).contains("0.78.0"),
-        "expected official NyxID 0.78.0"
-    );
+    ensure!(version.status.success(), "the official NyxID client could not start");
+    let version = String::from_utf8(version.stdout)?;
+    let prefilled = match version.trim() {
+        "nyxid 0.71.0" => true,
+        "nyxid 0.78.0" => false,
+        other => anyhow::bail!("unverified NyxID version for this acceptance case: {other}"),
+    };
     let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
     let base = format!("http://{}", server.server_addr());
     let service = server.clone();
@@ -279,7 +287,7 @@ fn official_device_login_and_first_connection() -> Result<()> {
         }
         Ok(deployment)
     });
-    let result = journey(&bin, home.path(), &base);
+    let result = journey(&bin, home.path(), &base, prefilled);
     server.unblock();
     let observed = worker.join().expect("deployment thread failed")?;
     result?;
@@ -292,7 +300,7 @@ fn official_device_login_and_first_connection() -> Result<()> {
         "unexpected request lifecycle"
     );
     println!(
-        "Official NyxID 0.78.0 handled denial, expiry and resumed approval after HTTP 503. The app created one hosted link, discovered and selected fixture-model, and revoked the issued credential."
+        "{} handled denial, expiry and resumed approval after HTTP 503. The app created one hosted link, discovered and selected fixture-model, and revoked the issued credential.", version.trim()
     );
     Ok(())
 }

@@ -20,7 +20,7 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 **Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
-1. 选择 **NyxID → Device sign-in**。程序复用已安装的 NyxID CLI，缺少时为当前用户安装。打开授权页面，核对设备码并批准。可以在另一台设备上完成。返回界面选 **Continue sign-in**。
+1. 选择 **NyxID → Sign in**。程序复用已安装的 NyxID CLI，缺少时为当前用户安装。程序打开浏览器。在网页批准登录，若网页提示输入代码，使用终端显示的代码。可以在另一台设备上完成。返回界面继续登录。
 2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。首次使用时可以安装缺少的工具，已有的工具直接选择 **Set connection and model**。
 3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选 **Use other connections with this protocol**。上游需要支持该客户端的协议。选择 **Add provider connection → llm.aelf.dev**后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按 **Load connections**。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
 4. 从工具页选择对应的 **Launch** 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
@@ -35,7 +35,7 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 ## 备份、切换和临时使用配置
 
-在客户端工具页选择 **Configuration profiles**。先选择 **Back up current configuration** 给现在的配置命名，或通过 **Import a configuration file** 导入另一份设置。选中档案后：
+在客户端工具页选择 **Configuration profiles**。打开后，当前设置会自动备份并显示在首项。选择 **Browse for a settings file**，用方向键进入文件夹并选取文件。程序按文件名保存导入的档案，重名时保留两个版本。选中档案后：
 
 - **Apply to global configuration** 先保存当前设置为可恢复的备份，然后替换该客户端的用户配置。之后直接运行厂商命令也会使用新设置。选中备份再应用即可撤回。
 - **Launch once with this profile** 从当前工作目录启动同一个 CLI，为本次运行使用临时 HOME 和所选配置。客户端退出后清理临时目录。该进程可使用从 shell 导出的提供商凭据。
@@ -44,11 +44,11 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 ```sh
 nyx-llm profile backup codex personal
-nyx-llm profile import codex work ./work.toml
+nyx-llm profile import codex ./work.toml
 nyx-llm profile run codex work --version
-nyx-llm profile apply codex work
+nyx-llm profile apply codex work --yes
 nyx-llm profile list codex
-nyx-llm profile restore codex personal
+nyx-llm profile restore codex personal --yes
 ```
 
 旧版 Python 曾经写入厂商配置并在状态目录保存原件。新版本从独立目录开始，模型选择历史从第一次设置起记录。旧版原件和清单仍在原位置。如需恢复旧版曾经改写的文件，使用原安装版本的恢复入口。[旧版说明与快照命令](https://github.com/ChronoAIProject/nyx-llm-cli/tree/81d04aa16f43443b84caf093126f6d1f6e69145f)
@@ -66,8 +66,10 @@ nyx-llm profile restore codex personal
 ./nyx-llm configure codex --service CONNECTION_ID --model MODEL_ID
 ./nyx-llm run codex exec --help
 ./nyx-llm history codex --json
-./nyx-llm restore codex SNAPSHOT_ID
+./nyx-llm restore codex SNAPSHOT_ID --yes
 ```
+
+登出、替换全局设置、更换已有模型或恢复模型、切换 NyxID 部署、更新共享工具、开启工具自动更新都需要确认。TUI 的默认选择是 **Cancel**，交互式 CLI 可直接回车取消。脚本需显式传 `--yes`。
 
 脚本可以通过 `NYXID_TOKEN` 注入已有的 Agent Key，自托管部署同时设置 `NYXID_BASE_URL`。设备登录用户直接使用应用内的登录状态。成功时返回 0，参数错误返回 2，操作失败返回 1，运行客户端时传回客户端退出状态。非交互环境省略参数会输出帮助。
 
@@ -88,3 +90,5 @@ sh scripts/docker-live-test.sh
 维护者可在 GitHub Actions 的 **CLI in Docker → Run workflow** 选择待发布分支，取得包含三个原生二进制、安装脚本及 SHA256SUMS 的 `nyx-llm-release` 工件。正式发布时，将 `vX.Y.Z` 标签推送到与 Cargo.toml 的 `package.version` 对应的提交。工作流通过 Docker 验收、核对标签和校验文件后创建 GitHub Release。Linux 二进制在对应架构运行，macOS arm64 二进制在 Linux Docker 交叉构建。
 
 逐版本发布顺序、用户场景矩阵、各平台验收边界和回退操作见[发布计划](docs/roadmap.md#v032-发布计划)。
+
+[终端交互路线图与功能验收清单](docs/roadmap.md#v040-终端交互与逐项验收)

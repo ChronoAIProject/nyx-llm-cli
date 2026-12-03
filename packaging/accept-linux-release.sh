@@ -49,9 +49,9 @@ for first in "$candidate" "$previous"; do
     run "$entry" profile import codex work "$EXPECTED_PROFILE"
     run "$entry" profile run codex work 'argument with spaces'
     cmp "$trial/original" "$account/.codex/config.toml"
-    run "$entry" profile apply codex work
+    run "$entry" profile apply codex work --yes
     cmp "$EXPECTED_PROFILE" "$account/.codex/config.toml"
-    run "$entry" profile restore codex personal
+    run "$entry" profile restore codex personal --yes
     cmp "$trial/original" "$account/.codex/config.toml"
 done
 printf '%s passed packaged fresh install and upgrade from %s on %s\n' "$candidate" "$previous" "$(uname -m)"

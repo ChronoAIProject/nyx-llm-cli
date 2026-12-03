@@ -5,7 +5,7 @@ mod state;
 mod tools;
 mod ui;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nyx::{Nyx, Upstream};
 use state::{Store, Tool};
@@ -18,6 +18,9 @@ use std::io::{self, IsTerminal, Write};
     about = "Manage CLI installations, configuration profiles and NyxID connections. Run without arguments to open the terminal interface."
 )]
 struct App {
+    /// Confirm a change to the account, shared tool, or saved settings
+    #[arg(long, short, help = "Confirm changes without prompting")]
+    yes: bool,
     #[command(subcommand)]
     command: Option<Action>,
 }
@@ -35,11 +38,24 @@ enum Action {
     /// Install a missing CLI for the current user
     Install { tool: Tool },
     /// Update nyx-llm (native installer) or a CLI it installed for this user
-    Update { tool: Option<Tool> },
+    Update {
+        tool: Option<Tool>,
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
+    },
     /// Turn update checks before launch on or off
-    AutoUpdate { tool: Tool, setting: Switch },
+    AutoUpdate {
+        tool: Tool,
+        setting: Switch,
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
+    },
     /// Set the NyxID deployment URL
-    Instance { url: String },
+    Instance {
+        url: String,
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
+    },
     /// Sign in by approving a device code in your browser
     Login {
         #[arg(long)]
@@ -48,7 +64,10 @@ enum Action {
     /// Resume a pending device sign-in
     Resume,
     /// Sign out of this app's NyxID session
-    Logout,
+    Logout {
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
+    },
     /// Create a provider connection and print its authorization URL
     Connect {
         tool: Tool,
@@ -70,6 +89,8 @@ enum Action {
     },
     /// Save the connection and model for a client
     Configure {
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
         tool: Tool,
         #[arg(long)]
         service: String,
@@ -78,6 +99,8 @@ enum Action {
     },
     /// Back up, switch or temporarily run native client settings
     Profile {
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
         #[command(subcommand)]
         command: Profile,
     },
@@ -88,7 +111,12 @@ enum Action {
         json: bool,
     },
     /// Restore a saved NyxID connection and model
-    Restore { tool: Tool, snapshot: String },
+    Restore {
+        tool: Tool,
+        snapshot: String,
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
+    },
     /// Launch the vendor client and pass through the remaining arguments
     Run {
         tool: Tool,
@@ -100,14 +128,24 @@ enum Action {
 #[derive(Subcommand)]
 enum Profile {
     /// Save the current user configuration under a new name
-    Backup { tool: Tool, name: String },
+    Backup { tool: Tool, name: Option<String> },
     /// Save a configuration from a TOML (Codex) or JSON (Claude/agy) file
-    Import { tool: Tool, name: String, file: std::path::PathBuf },
+    Import {
+        tool: Tool,
+        /// File to import, or a custom profile name when followed by FILE
+        name_or_file: std::path::PathBuf,
+        file: Option<std::path::PathBuf>,
+    },
     /// List saved profiles and automatic backups
     List { tool: Tool },
     /// Back up current settings and apply a saved profile globally
     #[command(visible_alias = "restore")]
-    Apply { tool: Tool, name: String },
+    Apply {
+        tool: Tool,
+        name: String,
+        #[arg(long, short = 'y', help = "Confirm the change without prompting")]
+        confirmed: bool,
+    },
     /// Launch the installed CLI with this profile for one session
     Run {
         tool: Tool,
@@ -117,33 +155,92 @@ enum Profile {
     },
 }
 
-fn profile(store: &Store, command: Profile) -> Result<i32> {
+fn confirm(yes: bool, question: &str) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    ensure!(
+        io::stdin().is_terminal() && io::stderr().is_terminal(),
+        "{question} Pass --yes to confirm in a script."
+    );
+    eprint!("{question} [y/N] ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    if !accepted {
+        eprintln!("Cancelled.");
+    }
+    Ok(accepted)
+}
+
+fn profile(store: &Store, command: Profile, yes: bool) -> Result<i32> {
     match command {
         Profile::Backup { tool, name } => {
-            store.backup_profile(tool, &name)?;
+            let name = if let Some(name) = name {
+                store.backup_profile(tool, &name)?;
+                name
+            } else {
+                store
+                    .snapshot_current(tool)?
+                    .context("There is no settings file to back up yet")?
+            };
             println!("Saved profile {name}");
         }
-        Profile::Import { tool, name, file } => {
-            store.import_profile(tool, &name, &file)?;
+        Profile::Import {
+            tool,
+            name_or_file,
+            file,
+        } => {
+            let name = if let Some(file) = file {
+                let name = name_or_file.to_str().context("Use a UTF-8 profile name")?;
+                store.import_profile(tool, name, &file)?;
+                name.to_owned()
+            } else {
+                store.import_from_path(tool, &name_or_file)?
+            };
             println!("Imported profile {name}");
         }
         Profile::List { tool } => {
+            store.snapshot_current(tool)?;
             for name in store.profiles(tool)? {
                 println!("{name}");
             }
         }
-        Profile::Apply { tool, name } => {
+        Profile::Apply {
+            tool,
+            name,
+            confirmed,
+        } => {
+            if !confirm(
+                yes || confirmed,
+                &format!(
+                    "Back up and replace the global {} settings with '{}'?",
+                    tool.label(),
+                    name.escape_debug()
+                ),
+            )? {
+                return Ok(0);
+            }
             let backup = store.apply_profile(tool, &name)?;
             println!("Applied {name}. Previous configuration: {backup}");
         }
-        Profile::Run { tool, name, arguments } => {
+        Profile::Run {
+            tool,
+            name,
+            arguments,
+        } => {
             return launch::run_profile(store, tool, &name, &arguments);
         }
     }
     Ok(0)
 }
 
-fn execute(action: Option<Action>) -> Result<i32> {
+fn execute(app: App) -> Result<i32> {
+    let App {
+        command: action,
+        yes,
+    } = app;
     if action.is_none() && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         App::command().print_help()?;
         println!();
@@ -151,7 +248,9 @@ fn execute(action: Option<Action>) -> Result<i32> {
     }
     let store = Store::open()?;
     match action.unwrap_or(Action::Tui) {
-        Action::Profile { command } => return profile(&store, command),
+        Action::Profile { command, confirmed } => {
+            return profile(&store, command, yes || confirmed);
+        }
         Action::Tui => {
             ensure!(
                 io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -168,7 +267,10 @@ fn execute(action: Option<Action>) -> Result<i32> {
                     println!("  Model: {}", current.selection.model);
                 }
                 if installations.can_update() {
-                    println!("  Auto-update: {}", if s.auto_update { "on" } else { "off" });
+                    println!(
+                        "  Auto-update: {}",
+                        if s.auto_update { "on" } else { "off" }
+                    );
                 } else if installations.available() {
                     println!("  Updates: original installer or package manager");
                 }
@@ -179,27 +281,77 @@ fn execute(action: Option<Action>) -> Result<i32> {
         }
         Action::Install { tool } => {
             store.install(tool, false)?;
-            println!("Using {} at {}", tool.label(), store.binary(tool)?.display())
+            println!(
+                "Using {} at {}",
+                tool.label(),
+                store.binary(tool)?.display()
+            )
         }
-        Action::Update { tool: None } => anyhow::bail!(
+        Action::Update { tool: None, .. } => anyhow::bail!(
             "Use the native install script to update nyx-llm, or rebuild your Docker installation"
         ),
-        Action::Update { tool: Some(tool) } => {
+        Action::Update {
+            tool: Some(tool),
+            confirmed,
+        } => {
+            let installation = store.installations(tool);
+            if installation.can_update()
+                && !confirm(
+                    yes || confirmed,
+                    &format!(
+                        "Update the shared {} executable for your account?",
+                        tool.label()
+                    ),
+                )?
+            {
+                return Ok(0);
+            }
             store.install(tool, true)?;
             println!("Updated {}", tool.label())
         }
-        Action::AutoUpdate { tool, setting } => {
+        Action::AutoUpdate {
+            tool,
+            setting,
+            confirmed,
+        } => {
             if matches!(setting, Switch::On) {
-                ensure!(store.installations(tool).can_update(),
-                    "Auto-update is available for tools installed by nyx-llm for this user");
+                ensure!(
+                    store.installations(tool).can_update(),
+                    "Auto-update is available for tools installed by nyx-llm for this user"
+                );
+                if !store.settings(tool)?.auto_update
+                    && !confirm(
+                        yes || confirmed,
+                        &format!(
+                            "Allow automatic updates to the shared {} executable?",
+                            tool.label()
+                        ),
+                    )?
+                {
+                    return Ok(0);
+                }
             }
             store.auto(tool, matches!(setting, Switch::On))?;
         }
-        Action::Instance { url } => nyx::set_base(&store, &url)?,
+        Action::Instance { url, confirmed } => {
+            if !confirm(
+                yes || confirmed,
+                &format!(
+                    "Use {} for NyxID sign-in and connections?",
+                    url.escape_debug()
+                ),
+            )? {
+                return Ok(0);
+            }
+            nyx::set_base(&store, &url)?;
+        }
         Action::Login { no_wait } => {
             let nyx = Nyx::new(&store)?;
             let challenge = nyx.login()?;
-            println!("Sign-in URL: {}\nDevice code: {}", challenge.url, challenge.code);
+            println!(
+                "Sign-in URL: {}\nDevice code: {}",
+                challenge.url, challenge.code
+            );
             io::stdout().flush()?;
             if !no_wait {
                 nyx.resume()?;
@@ -210,7 +362,13 @@ fn execute(action: Option<Action>) -> Result<i32> {
             Nyx::new(&store)?.resume()?;
             println!("Signed in")
         }
-        Action::Logout => {
+        Action::Logout { confirmed } => {
+            if !confirm(
+                yes || confirmed,
+                "Sign out of NyxID and revoke this app's session?",
+            )? {
+                return Ok(0);
+            }
             println!("{}", Nyx::new(&store)?.logout()?);
         }
         Action::Connect { tool, upstream } => {
@@ -230,13 +388,31 @@ fn execute(action: Option<Action>) -> Result<i32> {
             }
         }
         Action::Configure {
+            confirmed,
             tool,
             service,
             model,
         } => {
             let n = Nyx::new(&store)?;
             let s = n.service(tool, &service)?;
-            store.select(tool, n.selection(&s, &model)?)?;
+            let selection = n.selection(&s, &model)?;
+            if store
+                .settings(tool)?
+                .current
+                .is_some_and(|r| r.selection != selection)
+                && !confirm(
+                    yes || confirmed,
+                    &format!(
+                        "Switch {} to {} on {}?",
+                        tool.label(),
+                        model.escape_debug(),
+                        s.name.escape_debug()
+                    ),
+                )?
+            {
+                return Ok(0);
+            }
+            store.select(tool, selection)?;
             println!("Selected {} / {}", s.name, model)
         }
         Action::History { tool, json } => {
@@ -249,7 +425,20 @@ fn execute(action: Option<Action>) -> Result<i32> {
                 }
             }
         }
-        Action::Restore { tool, snapshot } => {
+        Action::Restore {
+            tool,
+            snapshot,
+            confirmed,
+        } => {
+            if !confirm(
+                yes || confirmed,
+                &format!(
+                    "Replace the current {} model selection with this saved selection?",
+                    tool.label()
+                ),
+            )? {
+                return Ok(0);
+            }
             store.restore(tool, &snapshot)?;
             println!("Configuration restored")
         }
@@ -265,7 +454,7 @@ fn main() {
         }
         return;
     }
-    let code = match execute(App::parse().command) {
+    let code = match execute(App::parse()) {
         Ok(status) => status,
         Err(e) => {
             eprintln!("nyx-llm: {e:#}");
