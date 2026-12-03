@@ -75,7 +75,7 @@ Codex 管理 `CODEX_HOME/config.toml`，默认位于 `~/.codex`；Claude Code �
 | 阶段 | 负责人及输入 | 可交付结果与进入下一步的条件 |
 | --- | --- | --- |
 | 1. 固定基线 | 发布维护者，v0.3.1 标签、公开安装包及现有检查 | 在 Docker 普通用户目录重现具体失败。记下版本、入口、退出状态、实际文件以及预期结果。记录尚无复现的用户报告。 |
-| 2. 并行修复 | [安装器 #38](https://github.com/ChronoAIProject/nyx-llm-cli/issues/38)、[设备授权 #36](https://github.com/ChronoAIProject/nyx-llm-cli/issues/36)、[官方客户端 #35](https://github.com/ChronoAIProject/nyx-llm-cli/issues/35) | 安装和升级可恢复，Docker 能交接授权页，三款 CLI 各有一个可观察的命名设置效果。各项独立复验后集成。 |
+| 2. 并行修复 | [安装器 #38](https://github.com/ChronoAIProject/nyx-llm-cli/issues/38)、[设备授权 #36](https://github.com/ChronoAIProject/nyx-llm-cli/issues/36)、[官方客户端 #35](https://github.com/ChronoAIProject/nyx-llm-cli/issues/35)、[Codex 相对路径 #40](https://github.com/ChronoAIProject/nyx-llm-cli/issues/40) | 安装和升级可恢复，Docker 能交接授权页，三款 CLI 各有一个可观察的命名设置效果。安装器以调用者工作目录解析 CODEX_HOME。各项独立复验后集成。 |
 | 3. 候选验收 | 发布维护者，[发行物 #37](https://github.com/ChronoAIProject/nyx-llm-cli/issues/37)，所有修复的集成提交 | 在隔离 Docker 执行下表用例。用 workflow_dispatch 在候选分支组装发行物，运行与标签相同的双架构安装验收。修复失败后重验受影响的候选。 |
 | 4. 合并与打标 | 负责仓 dev、已验候选 SHA、Cargo 版本 | 通过 PR 必需检查并核对落地树，确认版本标签空闲，将标签指向已核实的提交。已使用标签保留原提交。 |
 | 5. 发布与核验 | 标签工作流，两个 Linux 架构验收结果和 macOS 包检查 | 核对标签与 Cargo 版本、五个文件与验收字节一致后发布草稿。通过公开下载入口实际安装，验证从上一个稳定版升级、CLI 选择和配置恢复，回填 Issue。 |
