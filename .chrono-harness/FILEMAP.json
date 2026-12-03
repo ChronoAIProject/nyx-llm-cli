@@ -609,6 +609,13 @@
       "edges": []
     },
     {
+      "path": "packaging/accept-linux-release.sh",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": "packaging/build-macos.sh",
       "owner": "host",
       "surface": "product",
@@ -618,6 +625,13 @@
     {
       "path": "packaging/bundle.py",
       "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": "packaging/publish.sh",
+      "owner": "launcher",
       "surface": "product",
       "cost": "unmeasured",
       "edges": []
