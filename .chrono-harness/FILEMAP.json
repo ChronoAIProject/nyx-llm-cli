@@ -609,6 +609,13 @@
       "edges": []
     },
     {
+      "path": "packaging/accept-linux-release.sh",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": "packaging/build-macos.sh",
       "owner": "host",
       "surface": "product",
@@ -621,6 +628,18 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": []
+    },
+    {
+      "path": "packaging/publish.sh",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
     },
     {
       "path": "scripts/docker-live-test.sh",
@@ -758,6 +777,18 @@
     },
     {
       "path": "tests/test_install.py",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
+    },
+    {
+      "path": "tests/test_publish.py",
       "owner": "launcher",
       "surface": "product",
       "cost": "unmeasured",

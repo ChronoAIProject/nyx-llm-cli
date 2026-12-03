@@ -279,12 +279,8 @@ impl Store {
             // Codex needs its package's sibling resource binaries and NyxID uses
             // its versioned distribution. Let their installers own those layouts.
             Tool::Codex => {
-                installer.env(
-                    "CODEX_HOME",
-                    env::var_os("CODEX_HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| real_home.join(".codex")),
-                );
+                // The upstream installer runs with the staging directory as its cwd.
+                installer.env("CODEX_HOME", crate::profiles::global_config_dir(tool)?);
             }
             Tool::Nyxid => {
                 installer.env(

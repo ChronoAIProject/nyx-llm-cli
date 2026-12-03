@@ -41,15 +41,29 @@ fetch() {
         --proto-redir '=https' --connect-timeout 4 "$@"
 }
 
-check_sum() {
+matches_sum() {
     expected=$(awk -v name="$1" '$2 == name { print $1 }' "$stage/SHA256SUMS")
     [ "${#expected}" -eq 64 ] || fail "Expected one SHA-256 checksum for $1"
     if command -v sha256sum >/dev/null 2>&1; then
-        digest=$(sha256sum < "$stage/$1")
+        digest=$(sha256sum < "$2")
     else
-        digest=$(shasum -a 256 < "$stage/$1")
+        digest=$(shasum -a 256 < "$2")
     fi
-    [ "${digest%% *}" = "$expected" ] || fail "SHA-256 verification failed for $1"
+    [ "${digest%% *}" = "$expected" ]
+}
+
+# Both public paths stay valid for launchers from older releases. Passing the
+# parent directory to mv replaces the link named "current" in that directory.
+activate() {
+    ln -sf "$1" "$stage/current"
+    mv -f "$stage/current" "$root/"
+}
+
+other_slot() {
+    case $(readlink "$root/current" || :) in
+        a) printf '%s\n' b ;;
+        *) printf '%s\n' a ;;
+    esac
 }
 
 update() {
@@ -67,24 +81,44 @@ update() {
     tag=${latest#"$releases/tag/"}
     [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Could not identify the latest stable release"
     expected_version="nyx-llm ${tag#v}"
-    if [ -x "$binary" ] && [ -x "$launcher" ] && [ "$("$binary" --version)" = "$expected_version" ]; then
+    stage=$root/download
+    mkdir -p "$stage"
+    trap 'rm -f "$stage/SHA256SUMS" "$stage/$asset" "$stage/install.sh" "$stage/current" "$stage/launcher" "$stage/nyx-llm"; rmdir "$stage" 2>/dev/null || :' EXIT
+    trap 'exit 1' HUP INT TERM
+    fetch --max-time 60 -o "$stage/SHA256SUMS" "$releases/download/$tag/SHA256SUMS"
+    if [ -x "$binary" ] && [ -x "$launcher" ] &&
+        matches_sum "$asset" "$binary" && matches_sum install.sh "$launcher"; then
         return
     fi
 
-    stage=$root/download
-    mkdir -p "$stage"
-    trap 'rm -f "$stage/SHA256SUMS" "$stage/$asset" "$stage/install.sh"; rmdir "$stage" 2>/dev/null || :' EXIT
-    trap 'exit 1' HUP INT TERM
-    for file in SHA256SUMS "$asset" install.sh; do
+    for file in "$asset" install.sh; do
         fetch --max-time 60 -o "$stage/$file" "$releases/download/$tag/$file"
+        matches_sum "$file" "$stage/$file" || fail "SHA-256 verification failed for $file"
     done
-    check_sum "$asset"
-    check_sum install.sh
     chmod 700 "$stage/$asset" "$stage/install.sh"
     [ "$("$stage/$asset" --version)" = "$expected_version" ] || fail "The downloaded binary version does not match $tag"
     sh -n "$stage/install.sh"
-    mv -f "$stage/$asset" "$binary"
-    mv -f "$stage/install.sh" "$launcher"
+    if [ "$(readlink "$binary" || :)" != current/nyx-llm ] ||
+        [ "$(readlink "$launcher" || :)" != current/install.sh ]; then
+        # Migrate a working flat installation (or retry an interrupted migration).
+        # Both paths keep resolving to their original bytes while the links change.
+        if [ -f "$binary" ] && [ -f "$launcher" ]; then
+            previous=$(other_slot)
+            mkdir -p "$root/$previous"
+            cp -p "$binary" "$root/$previous/nyx-llm"
+            cp -p "$launcher" "$root/$previous/install.sh"
+            activate "$previous"
+        fi
+        ln -sf current/nyx-llm "$stage/nyx-llm"
+        mv -f "$stage/nyx-llm" "$binary"
+        ln -sf current/install.sh "$stage/launcher"
+        mv -f "$stage/launcher" "$launcher"
+    fi
+    next=$(other_slot)
+    mkdir -p "$root/$next"
+    mv -f "$stage/$asset" "$root/$next/nyx-llm"
+    mv -f "$stage/install.sh" "$root/$next/install.sh"
+    activate "$next"
     printf 'Installed nyx-llm %s\n' "$tag" >&2
 }
 

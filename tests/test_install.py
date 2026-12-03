@@ -101,6 +101,48 @@ class NativeInstall(unittest.TestCase):
         self.invoke(self.launcher, "update")
         self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.1.0")
 
+    def test_reinstallation_repairs_a_damaged_executable_launcher(self):
+        self.release("1.0.0")
+        self.install()
+        self.launcher.resolve().write_text("#!/bin/sh\nexit 73\n")
+        self.install()
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.0.0")
+        self.assertEqual(self.launcher.resolve().read_bytes(), INSTALLER.read_bytes())
+
+    def test_failed_activation_keeps_the_previous_pair_and_can_retry(self):
+        self.release("1.0.0")
+        self.install()
+        original = self.launcher.resolve().read_bytes()
+        self.release("1.1.0")
+        self.env["LATEST"] = "v1.1.0"
+        self.env["FAIL_ACTIVATION"] = "1"
+        mock = Path(self.env["PATH"].split(":")[0]) / "mv"
+        shutil.copyfile(__file__, mock)
+        mock.chmod(0o755)
+        self.invoke(self.launcher, "update", success=False)
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.0.0")
+        self.assertEqual(self.launcher.resolve().read_bytes(), original)
+        del self.env["FAIL_ACTIVATION"]
+        self.invoke(self.launcher, "update")
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.1.0")
+
+    def test_flat_installation_from_an_older_updater_can_launch_and_upgrade(self):
+        payload = self.release("1.0.0")
+        root = self.home / ".local/share/nyx-llm-cli/native"
+        root.mkdir(parents=True)
+        for src, dest in [(payload, root / "nyx-llm"), (INSTALLER, root / "launcher")]:
+            shutil.copyfile(src, dest)
+            dest.chmod(0o700)
+        (root / "update.lock").touch()
+        self.launcher.parent.mkdir(parents=True)
+        self.launcher.symlink_to(root / "launcher")
+        self.env["NYX_LLM_NO_UPDATE"] = "1"
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.0.0")
+        self.release("1.1.0")
+        self.env["LATEST"] = "v1.1.0"
+        self.invoke(self.launcher, "update")
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.1.0")
+
     def test_platforms_and_unsupported_architecture(self):
         for system, arch, name, version in [
             ("Linux", "aarch64", "nyx-llm-linux-arm64", "1.0.0"),
@@ -159,6 +201,14 @@ class NativeInstall(unittest.TestCase):
 
 if __name__ == "__main__":
     command = Path(sys.argv[0]).name
+    if command == "mv":
+        source = Path(sys.argv[-2])
+        dest = Path(sys.argv[-1])
+        if os.environ.get("FAIL_ACTIVATION") and (
+                source.name == "current" or dest.name == "launcher"):
+            sys.exit(74)
+        os.replace(source, dest / source.name if dest.is_dir() else dest)
+        sys.exit(0)
     if command == "curl":
         sys.exit(fake_curl(sys.argv[1:]))
     if command == "uname":

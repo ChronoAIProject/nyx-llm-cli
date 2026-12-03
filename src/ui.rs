@@ -44,7 +44,7 @@ enum Action {
     Providers(Tool),
     Connect(Tool, Upstream),
     OpenForm(Tool, String),
-    Browse(String, Option<String>),
+    OpenAuthorization(Tool, nyx::Challenge),
     Qr(String, Option<String>),
     Models(Tool, Rc<Service>),
     Manual(Tool, Rc<Service>),
@@ -722,15 +722,50 @@ impl Drop for Screen {
     }
 }
 
+fn authorization_page(tool: Tool, challenge: nyx::Challenge) -> Page {
+    let mut page = Page::new(
+        "NyxID device authorization",
+        format!(
+            "Sign-in URL: {}\nDevice code: {}\nEnter the code in your browser, select your connections, and approve access. Then choose Continue sign-in.",
+            visible(&challenge.url),
+            visible(&challenge.code)
+        ),
+    );
+    page.item(
+        "Open authorization page",
+        "You can also open the URL above on another device.",
+        Action::OpenAuthorization(tool, challenge.clone()),
+    );
+    page.item(
+        "Continue sign-in",
+        "Check whether this request was approved. You can also resume it from the NyxID menu.",
+        Action::Resume(tool),
+    );
+    page.item(
+        "Show QR code",
+        "Scan the code with your phone, then enter the device code shown here.",
+        Action::Qr(challenge.url, Some(challenge.code)),
+    );
+    page
+}
+
+fn handoff_to_browser(app: &mut App, tool: Tool, url: &str, request: Option<&str>) -> Result<bool> {
+    let Some(dir) = std::env::var_os("NYX_LLM_BROWSER_DIR") else {
+        return Ok(false);
+    };
+    let dir = PathBuf::from(dir);
+    nyx::browser_url(url)?;
+    std::fs::write(dir.join("tool"), tool.name())?;
+    if let Some(id) = request {
+        std::fs::write(dir.join("request"), id)?;
+    }
+    std::fs::write(dir.join("url"), url)?;
+    app.open_on_host = true;
+    Ok(true)
+}
+
 fn open_form(app: &mut App, tool: Tool, url: &str) -> Result<bool> {
-    if let Some(dir) = std::env::var_os("NYX_LLM_BROWSER_DIR") {
-        let dir = std::path::PathBuf::from(dir);
-        // The Docker launcher reads the validated URL after the TUI has
-        // restored the terminal. This directory belongs to one container.
-        nyx::browser_url(url)?;
-        std::fs::write(dir.join("tool"), tool.name())?;
-        std::fs::write(dir.join("url"), url)?;
-        app.open_on_host = true;
+    if handoff_to_browser(app, tool, url, None)? {
         return Ok(false);
     }
     form_feedback(app, open_browser(url).is_ok());
@@ -799,7 +834,7 @@ fn busy(action: &Action) -> Option<&'static str> {
         Action::Connect(..) => Some("Preparing the provider connection page…"),
         Action::Models(..) => Some("Loading models for this connection…"),
         Action::Verify | Action::Logout => Some("Checking account status…"),
-        Action::Browse(..) => Some("Opening the browser…"),
+        Action::OpenAuthorization(..) => Some("Opening the browser…"),
         Action::Launch(_) | Action::LaunchProfile(..) => Some("Starting the client…"),
         _ => None,
     }
@@ -831,41 +866,19 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 println!("Preparing NyxID and requesting a device code…");
                 Nyx::new(store)?.login()
             })?;
-            let mut page = Page::new(
-                "NyxID device authorization",
-                format!(
-                    "Sign-in URL: {}\nDevice code: {}\nEnter the code in your browser, select your connections, and approve access. Then choose Continue sign-in.",
-                    visible(&challenge.url),
-                    visible(&challenge.code)
-                ),
-            );
-            page.item(
-                "Open authorization page",
-                "You can also open the URL above on another device.",
-                Action::Browse(challenge.url.clone(), Some(challenge.code.clone())),
-            );
-            page.item(
-                "Continue sign-in",
-                "Check whether this request was approved. You can also resume it from the NyxID menu.",
-                Action::Resume(tool),
-            );
-            page.item(
-                "Show QR code",
-                "Scan the code with your phone, then enter the device code shown here.",
-                Action::Qr(challenge.url, Some(challenge.code)),
-            );
-            app.pages.push(page);
+            app.pages.push(authorization_page(tool, challenge));
         }
-        Action::Browse(url, code) => match open_browser(&url) {
-            Ok(()) => app.message("Approve access in your browser, then return here.", false),
-            Err(_) => {
-                app.pages.push(Page::qr(&url, code.as_deref())?);
-                app.message(
-                    "Could not open a desktop browser. Scan the QR code or open the URL above.",
-                    false,
-                );
+        Action::OpenAuthorization(tool, challenge) => {
+            if handoff_to_browser(app, tool, &challenge.url, Some(&challenge.request_id))? {
+                return Ok(false);
             }
-        },
+            if open_browser(&challenge.url).is_ok() {
+                app.message("Approve access in your browser, then return here.", false);
+            } else {
+                app.pages.push(Page::qr(&challenge.url, Some(&challenge.code))?);
+                app.message("Could not open a desktop browser. Scan the QR code or open the URL above.", false);
+            }
+        }
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
         Action::Resume(tool) => {
             Nyx::new(store)?.resume_once()?;
@@ -1071,8 +1084,26 @@ pub fn run(store: &Store) -> Result<i32> {
         std::fs::remove_file(dir.join("url"))?;
         std::fs::remove_file(dir.join("tool"))?;
         app.reset_tool(store, tool)?;
-        app.pages.push(form_page(tool, &url));
-        form_feedback(&mut app, result == "opened");
+        let request = dir.join("request");
+        if request.try_exists()? {
+            let id = std::fs::read_to_string(&request)?;
+            std::fs::remove_file(request)?;
+            let pending = Nyx::new(store)?.pending_challenge()?;
+            if let Some(challenge) = pending.filter(|c| c.request_id == id && c.url == url) {
+                app.pages.push(authorization_page(tool, challenge));
+                if result == "opened" {
+                    app.current_mut().selected = 1; // Continue sign-in after browser approval.
+                    app.message("Approve access in your browser, then continue sign-in.", false);
+                } else {
+                    app.message("Could not open the browser. Use the URL above or select Show QR code.", true);
+                }
+            } else {
+                app.message("This device request is no longer pending. Check your sign-in status.", false);
+            }
+        } else {
+            app.pages.push(form_page(tool, &url));
+            form_feedback(&mut app, result == "opened");
+        }
     }
     let mut screen = Screen::new()?;
     loop {
@@ -1213,15 +1244,11 @@ mod tests {
 
     #[test]
     fn device_page_keeps_the_address_and_code_visible_on_a_small_terminal() -> Result<()> {
-        let mut page = Page::new(
-            "NyxID device authorization",
-            "Sign-in URL: https://id.example/device\nDevice code: NX-1234\nApprove access in your browser, then return here.",
-        );
-        page.item(
-            "Open authorization page",
-            "Open the URL above in your browser.",
-            Action::Browse("https://id.example/device".into(), None),
-        );
+        let page = authorization_page(Tool::Nyxid, nyx::Challenge {
+            url: "https://id.example/device".into(),
+            code: "NX-1234".into(),
+            request_id: "abcd".into(),
+        });
         let app = App {
             pages: vec![page],
             feedback: String::new(),

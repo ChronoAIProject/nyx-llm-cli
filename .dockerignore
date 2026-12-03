@@ -10,3 +10,6 @@
 !tests/identity_journey.rs
 !install.sh
 !tests/test_install.py
+!packaging/
+!packaging/publish.sh
+!tests/test_publish.py

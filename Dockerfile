@@ -24,7 +24,9 @@ RUN cargo test --release --locked --no-run --message-format=json > /tmp/test-pro
 
 COPY install.sh ./install.sh
 COPY tests/test_install.py tests/test_install.py
-RUN python3 tests/test_install.py
+COPY packaging/publish.sh packaging/publish.sh
+COPY tests/test_publish.py tests/test_publish.py
+RUN python3 tests/test_install.py && python3 tests/test_publish.py
 
 FROM base AS offline
 COPY --from=checks /checks /checks
@@ -34,6 +36,6 @@ CMD ["/bin/sh","-ec","/checks/unit && /checks/terminal --nocapture && /checks/ve
 FROM base AS live
 COPY tests/live.sh /opt/checks/live.sh
 COPY --from=checks /checks/identity_journey /checks/vendor_journey /opt/checks/
-CMD ["sh","/opt/checks/live.sh"]
+CMD ["timeout","20m","sh","/opt/checks/live.sh"]
 
 FROM runtime

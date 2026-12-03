@@ -50,7 +50,7 @@ impl Upstream {
 pub struct Challenge {
     pub url: String,
     pub code: String,
-    request_id: String,
+    pub request_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +175,10 @@ impl Nyx {
         self.home.join("pending.json")
     }
 
+    pub fn pending_challenge(&self) -> Result<Option<Challenge>> {
+        read(&self.pending_path())
+    }
+
     fn profile(&self) -> PathBuf {
         self.home.join(".nyxid/profiles").join(PROFILE)
     }
@@ -196,7 +200,7 @@ impl Nyx {
         self.store.install(Tool::Nyxid, false)?;
         self.store.update_due(Tool::Nyxid)?;
         let _lock = self.store.lock(Tool::Nyxid)?;
-        if let Some(challenge) = read(&self.pending_path())? {
+        if let Some(challenge) = self.pending_challenge()? {
             return Ok(challenge);
         }
         let output = self.cli(&[

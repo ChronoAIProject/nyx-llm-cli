@@ -86,3 +86,5 @@ sh scripts/docker-live-test.sh
 ## 发布 CLI
 
 维护者可在 GitHub Actions 的 **CLI in Docker → Run workflow** 选择待发布分支，取得包含三个原生二进制、安装脚本及 SHA256SUMS 的 `nyx-llm-release` 工件。正式发布时，将 `vX.Y.Z` 标签推送到与 Cargo.toml 的 `package.version` 对应的提交。工作流通过 Docker 验收、核对标签和校验文件后创建 GitHub Release。Linux 二进制在对应架构运行，macOS arm64 二进制在 Linux Docker 交叉构建。
+
+逐版本发布顺序、用户场景矩阵、各平台验收边界和回退操作见[发布计划](docs/roadmap.md#v032-发布计划)。
