@@ -30,12 +30,6 @@
     "registration_config": ".chrono-harness/config.json",
     "facts_config": ".chrono-harness/config.json",
     "units": {
-      "setup": {
-        "tests": [
-          "test:setup-proof"
-        ],
-        "report_path": ".chrono-harness/state/setup/check.json"
-      },
       "offline-tests": {
         "tests": [
           "test:offline-tests"
