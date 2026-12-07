@@ -263,7 +263,7 @@ fn official_device_login_and_first_connection() -> Result<()> {
     let version = String::from_utf8(version.stdout)?;
     let prefilled = match version.trim() {
         "nyxid 0.71.0" => true,
-        "nyxid 0.78.0" => false,
+        "nyxid 0.78.0" | "nyxid 0.79.0" => false,
         other => anyhow::bail!("unverified NyxID version for this acceptance case: {other}"),
     };
     let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
