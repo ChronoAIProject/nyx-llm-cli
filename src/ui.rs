@@ -51,7 +51,7 @@ enum Action {
     Select(Tool, Rc<Service>, String),
     History(Tool),
     Restore(Tool, String),
-    Launch(Tool),
+    Launch(Tool, String),
     Profiles(Tool),
     Browse(Tool, PathBuf, bool),
     ImportFile(Tool, PathBuf),
@@ -215,12 +215,13 @@ fn home(store: &Store) -> Page {
 }
 
 fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
-    let settings = store.settings(tool)?;
+    let nyx = Nyx::new(store)?;
+    let settings = nyx.settings(tool)?;
     let installations = store.installations(tool);
     let installed = installations.available();
     let model = settings.current.as_ref().map(|r| &r.selection);
     let mut intro = if tool == Tool::Nyxid {
-        format!("Deployment: {}", visible(Nyx::new(store)?.base.as_str()))
+        format!("Deployment: {}", visible(&nyx.base))
     } else if let Some(selection) = model {
         format!(
             "Current model: {}  ·  {}",
@@ -246,7 +247,6 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
         );
     }
     if tool == Tool::Nyxid {
-        let nyx = Nyx::new(store)?;
         let local_session = nyx.has_local_session();
         let from_env = std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty());
         if nyx.pending_challenge()?.is_some() {
@@ -300,11 +300,11 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             );
         }
     } else {
-        if installed && model.is_some() {
+        if installed && let Some(current) = settings.current {
             page.item(
                 format!("Launch {}", tool.label()),
                 "Launch the client with the current model. Exit the client to return here.",
-                Action::Launch(tool),
+                Action::Launch(tool, current.snapshot_id),
             );
         }
         page.item(
@@ -317,17 +317,13 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
             "Back up the global settings file, import another file, or use a saved profile.",
             Action::Profiles(tool),
         );
-        let nyx = Nyx::new(store);
-        if nyx
-            .as_ref()
-            .is_ok_and(|n| n.pending_challenge().is_ok_and(|c| c.is_some()))
-        {
+        if nyx.pending_challenge().is_ok_and(|c| c.is_some()) {
             page.item(
                 "Continue sign-in",
                 "Open your existing sign-in request.",
                 Action::Login(tool),
             );
-        } else if !nyx.is_ok_and(|n| n.token().is_ok()) {
+        } else if nyx.token().is_err() {
             page.item(
                 "Sign in",
                 "Open NyxID in your browser.",
@@ -995,7 +991,7 @@ fn busy(action: &Action) -> Option<&'static str> {
         Action::Models(..) => Some("Loading models for this connection…"),
         Action::Verify | Action::Logout => Some("Checking account status…"),
         Action::OpenAuthorization(..) => Some("Opening the browser…"),
-        Action::Launch(_) | Action::LaunchProfile(..) => Some("Starting the client…"),
+        Action::Launch(..) | Action::LaunchProfile(..) => Some("Starting the client…"),
         _ => None,
     }
 }
@@ -1020,7 +1016,7 @@ fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
             "Apply settings",
         ),
         Action::Restore(tool, id) => {
-            let settings = store.settings(*tool)?;
+            let settings = Nyx::new(store)?.settings(*tool)?;
             let previous = settings
                 .history
                 .iter()
@@ -1037,10 +1033,11 @@ fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
             )
         }
         Action::Select(tool, service, model) => {
-            let Some(current) = store.settings(*tool)?.current else {
+            let nyx = Nyx::new(store)?;
+            let Some(current) = nyx.settings(*tool)?.current else {
                 return Ok(None);
             };
-            let next = Nyx::new(store)?.selection(service, model)?;
+            let next = nyx.selection(service, model)?;
             if current.selection == next {
                 return Ok(None);
             }
@@ -1151,7 +1148,22 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         }
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
         Action::Resume(tool) => {
-            Nyx::new(store)?.resume_once()?;
+            let nyx = Nyx::new(store)?;
+            if let Err(error) = nyx.resume_once() {
+                // A denied or expired request has no usable link. Retryable failures keep it.
+                if matches!(nyx.pending_challenge(), Ok(None)) {
+                    app.reset_tool(store, tool)?;
+                    let page = app.current_mut();
+                    if let Some(index) = page
+                        .items
+                        .iter()
+                        .position(|item| matches!(item.action, Action::Login(_)))
+                    {
+                        page.selected = index;
+                    }
+                }
+                return Err(error);
+            }
             app.reset_tool(store, tool)?;
             if tool != Tool::Nyxid {
                 app.pages.push(services_page(store, tool, false)?);
@@ -1208,7 +1220,7 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.message(format!("Applied model {}.", visible(model)), false);
         }
         Action::History(tool) => {
-            let history = store.settings(tool)?.history;
+            let history = Nyx::new(store)?.settings(tool)?.history;
             let mut page = Page::new(
                 "Restore a previous model",
                 "Select a saved configuration to use it again.",
@@ -1232,13 +1244,14 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.pages.push(page);
         }
         Action::Restore(tool, id) => {
-            store.restore(tool, &id)?;
+            store.restore(tool, &Nyx::new(store)?.base, &id)?;
             app.reset_tool(store, tool)?;
             app.message("Restored the selected model.", false);
         }
-        Action::Launch(tool) => {
-            let status = screen.handoff(|| launch::run(store, tool, &[]))?;
+        Action::Launch(tool, displayed) => {
+            let result = screen.handoff(|| launch::run(store, tool, &[], Some(&displayed)));
             app.reset_tool(store, tool)?;
+            let status = result?;
             app.message(
                 format!("{} exited with status {status}.", tool.label()),
                 status != 0,
@@ -1500,7 +1513,7 @@ mod tests {
                 Some(Action::Confirmed(_))
             ));
         }
-        assert!(confirmation(&store, &Action::Launch(Tool::Codex))?.is_none());
+        assert!(confirmation(&store, &Action::Launch(Tool::Codex, "current".into()))?.is_none());
         assert!(confirmation(&store, &Action::Install(Tool::Codex, false))?.is_none());
         Ok(())
     }

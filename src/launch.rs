@@ -61,21 +61,18 @@ pub fn run_profile(store: &Store, tool: Tool, profile: &str, args: &[String]) ->
     foreground(cmd.args(args)).with_context(|| format!("Could not launch {}", tool.label()))
 }
 
-pub fn run(store: &Store, tool: Tool, args: &[String]) -> Result<i32> {
+pub fn run(store: &Store, tool: Tool, args: &[String], displayed: Option<&str>) -> Result<i32> {
     tool.catalog()?;
     store.update_due(tool)?;
     let _lock = store.shared_lock(tool)?;
     let binary = store.binary(tool)?;
-    let mut selected = store
-        .settings(tool)?
-        .current
-        .context("Select a connection and model first")?
-        .selection;
     let nyx = Nyx::new(store)?;
+    let current = nyx.settings(tool)?.current;
     ensure!(
-        selected.base == nyx.base,
-        "Select a connection for the current NyxID deployment"
+        displayed.is_none_or(|id| current.as_ref().is_some_and(|r| r.snapshot_id == id)),
+        "Selection changed. Review the current model before launching."
     );
+    let mut selected = current.context("Select a connection and model first")?.selection;
     selected.endpoint = validate_endpoint(&nyx.base, &selected.endpoint)?;
     let token = nyx.token()?;
     let home = store.dir(tool).join("runtime-home");

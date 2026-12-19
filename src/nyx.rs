@@ -1,5 +1,5 @@
 use crate::{
-    state::{Selection, Store, Tool, read, write},
+    state::{Selection, Settings, Store, Tool, read, write},
     tools::isolated,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -195,6 +195,10 @@ fn remove_file(path: &Path) -> Result<()> {
 }
 
 impl Nyx {
+    pub fn settings(&self, tool: Tool) -> Result<Settings> {
+        Ok(self.store.settings(tool)?.for_deployment(&self.base))
+    }
+
     pub fn new(store: &Store) -> Result<Self> {
         let base = match env_text("NYXID_BASE_URL")? {
             Some(base) => base,
