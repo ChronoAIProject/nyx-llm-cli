@@ -7,8 +7,9 @@ use anyhow::{Context, Result, ensure};
 use crossterm::{
     cursor::Show,
     event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -33,10 +34,12 @@ const ACCENT: Color = Color::Cyan;
 
 #[derive(Clone)]
 enum Action {
+    Client(Tool),
+    Saved(Tool, String),
     Tool(Tool),
     Install(Tool, bool),
     Login(Tool),
-    Resume(Tool),
+    Resume(Tool, String),
     Verify,
     Logout,
     Configure(Tool),
@@ -52,6 +55,10 @@ enum Action {
     History(Tool),
     Restore(Tool, String),
     Launch(Tool, String),
+    Folder(Tool, String, PathBuf),
+    CloneHere(Tool, String, PathBuf),
+    CloneName(Tool, String, PathBuf, String),
+    OpenProject(Tool, String, crate::project::Project),
     Profiles(Tool),
     Browse(Tool, PathBuf, bool),
     ImportFile(Tool, PathBuf),
@@ -79,6 +86,8 @@ impl Item {
 }
 
 enum Field {
+    Repository(Tool, String, PathBuf),
+    Destination(Tool, String, PathBuf, String),
     Model(Tool, Rc<Service>),
     Base,
 }
@@ -91,6 +100,7 @@ struct Page {
     input: Option<(Field, String)>,
     filter: Option<String>,
     qr: Option<String>,
+    sign_in: Option<nyx::Challenge>,
 }
 
 fn visible(text: impl AsRef<str>) -> String {
@@ -127,6 +137,7 @@ impl Page {
             input: None,
             filter: None,
             qr: None,
+            sign_in: None,
         }
     }
     fn item(&mut self, title: impl Into<String>, help: impl Into<String>, action: Action) {
@@ -141,17 +152,21 @@ impl Page {
         page.input = Some((field, initial));
         page
     }
+    fn qr_image(address: &str) -> Result<String> {
+        Ok(
+            QrCode::with_error_correction_level(address.as_bytes(), EcLevel::L)
+                .context("Could not generate a QR code. Open the URL directly")?
+                .render::<Dense1x2>()
+                .build(),
+        )
+    }
     fn qr(address: &str, device_code: Option<&str>) -> Result<Self> {
-        let image = QrCode::with_error_correction_level(address.as_bytes(), EcLevel::L)
-            .context("Could not generate a QR code. Open the URL directly")?
-            .render::<Dense1x2>()
-            .build();
         let mut intro = format!("URL: {}", visible(address));
         if let Some(code) = device_code {
             intro.push_str(&format!("\nDevice code: {}", visible(code)));
         }
         let mut page = Self::new("Scan QR code", intro);
-        page.qr = Some(image);
+        page.qr = Some(Self::qr_image(address)?);
         page.item("Back", "Return to the authorization options.", Action::Back);
         Ok(page)
     }
@@ -189,11 +204,38 @@ impl Page {
             }
             return Some(Action::Back);
         }
+        if let Some(challenge) = &self.sign_in {
+            return match key.code {
+                KeyCode::Char('q') => Some(Action::Quit),
+                KeyCode::Enter => Some(Action::Resume(Tool::Nyxid, challenge.request_id.clone())),
+                KeyCode::Char('o') => Some(open_link(challenge, &challenge.url)),
+                KeyCode::Char('m') => challenge
+                    .manual_url
+                    .as_deref()
+                    .map(|url| open_link(challenge, url)),
+                _ => None,
+            };
+        }
         if let Some((field, value)) = &mut self.input {
             if key.code == KeyCode::Enter {
                 let value = value.trim().to_owned();
                 return Some(match field {
                     Field::Base => Action::SetBase(value),
+                    Field::Repository(tool, id, dir) => {
+                        Action::CloneName(*tool, id.clone(), dir.clone(), value)
+                    }
+                    Field::Destination(tool, id, dir, address) => {
+                        let mut directory = dir.clone();
+                        if !value.is_empty() && value != "." && value != ".." && !value.contains('/') {
+                            directory.push(value);
+                        } else {
+                            directory.clear();
+                        }
+                        Action::OpenProject(*tool, id.clone(), crate::project::Project {
+                            directory,
+                            repository: Some(address.clone()),
+                        })
+                    }
                     Field::Model(tool, service) => Action::Select(*tool, service.clone(), value),
                 });
             }
@@ -230,6 +272,79 @@ impl Page {
         }
         None
     }
+}
+
+fn open_link(challenge: &nyx::Challenge, url: &str) -> Action {
+    Action::OpenAuthorization(Tool::Nyxid, url.into(), challenge.request_id.clone())
+}
+
+fn sign_in_page(mut challenge: nyx::Challenge) -> Result<Page> {
+    challenge.url = nyx::browser_url(&challenge.url)?.into();
+    let mut page = Page::new("Sign in to NyxID", "");
+    page.qr = Page::qr_image(&challenge.url).ok();
+    page.sign_in = Some(challenge);
+    Ok(page)
+}
+
+fn retry_sign_in() -> Page {
+    let mut page = Page::new("Sign in to NyxID", "Press Enter to request a sign-in link.");
+    page.item(
+        "Sign in again",
+        "Resume a pending request or start a new one.",
+        Action::Login(Tool::Nyxid),
+    );
+    page
+}
+
+fn clients_page(store: &Store) -> Page {
+    let mut page = Page::new("Select a client", "Choose a client to use with NyxID.");
+    for tool in Tool::ALL.into_iter().filter(|t| *t != Tool::Nyxid) {
+        page.item(
+            format!(
+                "{}  ·  {}",
+                tool.label(),
+                store.installations(tool).status()
+            ),
+            "Choose a model and open a project.",
+            Action::Client(tool),
+        );
+    }
+    page
+}
+
+fn client_page(store: &Store, tool: Tool, installed: bool) -> Result<Page> {
+    if !installed {
+        let mut page = Page::new(tool.label(), "This client is not installed.");
+        page.item(
+            format!("Install {} for this user", tool.label()),
+            "Install the official client and continue to model selection.",
+            Action::Install(tool, false),
+        );
+        return Ok(page);
+    }
+    let Some(saved) = Nyx::new(store)?.settings(tool)?.current else {
+        return services_page(store, tool, false);
+    };
+    let mut page = Page::new(
+        tool.label(),
+        format!(
+            "Current model: {}\nConnection: {}  ·  {}",
+            visible(saved.selection.model),
+            visible(saved.selection.name),
+            visible(saved.selection.id)
+        ),
+    );
+    page.item(
+        "Use saved model",
+        "Continue to project selection.",
+        Action::Saved(tool, saved.snapshot_id),
+    );
+    page.item(
+        "Set connection and model",
+        "Choose another connection or model.",
+        Action::Configure(tool),
+    );
+    Ok(page)
 }
 
 fn home(store: &Store) -> Page {
@@ -542,6 +657,51 @@ fn profiles_page(store: &Store, tool: Tool, focus: Option<&str>) -> Result<Page>
     Ok(page)
 }
 
+fn project_page(tool: Tool, snapshot: String, dir: PathBuf) -> Result<Page> {
+    let dir = dir.canonicalize().context("Could not open the project folder")?;
+    let mut page = Page::new(
+        "Choose a project",
+        format!("Folder: {}", dir.display().to_string().escape_debug()),
+    );
+    page.item(
+        format!("Open here with {}", tool.label()),
+        "Start the client in this folder with the selected model.",
+        Action::OpenProject(tool, snapshot.clone(), crate::project::Project {
+            directory: dir.clone(), repository: None,
+        }),
+    );
+    page.item(
+        "Clone a Git repository",
+        "Clone into a new folder here using your Git credentials.",
+        Action::CloneHere(tool, snapshot.clone(), dir.clone()),
+    );
+    if let Some(parent) = dir.parent() {
+        page.item(
+            "Parent folder",
+            "Browse the enclosing folder.",
+            Action::Folder(tool, snapshot.clone(), parent.into()),
+        );
+    }
+    let mut folders = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
+            folders.push(entry.path());
+        }
+    }
+    folders.sort();
+    for folder in folders {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        page.item(
+            format!("{}/", name.escape_debug()),
+            "Browse this folder.",
+            Action::Folder(tool, snapshot.clone(), folder),
+        );
+    }
+    Ok(page)
+}
+
 fn browse_page(tool: Tool, dir: &Path, all: bool) -> Result<Page> {
     let extension = if tool == Tool::Codex { "toml" } else { "json" };
     let mut page = Page::new(
@@ -635,6 +795,7 @@ fn profile_page(store: &Store, tool: Tool, name: String) -> Result<Page> {
 }
 
 struct App {
+    starting: bool,
     pages: Vec<Page>,
     feedback: String,
     failed: bool,
@@ -643,8 +804,12 @@ struct App {
 
 impl App {
     fn new(store: &Store) -> Self {
+        Self::with_root(home(store), false)
+    }
+    fn with_root(root: Page, starting: bool) -> Self {
         Self {
-            pages: vec![home(store)],
+            starting,
+            pages: vec![root],
             feedback: String::new(),
             failed: false,
             open_on_host: false,
@@ -657,6 +822,16 @@ impl App {
         self.pages.last_mut().expect("home page")
     }
     fn reset_tool(&mut self, store: &Store, tool: Tool) -> Result<()> {
+        if self.starting {
+            let mut page = clients_page(store);
+            page.selected = page
+                .items
+                .iter()
+                .position(|item| matches!(item.action, Action::Client(t) if t == tool))
+                .unwrap_or_default();
+            self.pages = vec![page];
+            return Ok(());
+        }
         let mut root = home(store);
         root.selected = Tool::ALL.iter().position(|t| *t == tool).unwrap_or(0);
         self.pages = vec![root, tool_page(store, tool)?];
@@ -692,6 +867,145 @@ fn wrapped_height(text: &str, width: u16) -> u16 {
         .min(u16::MAX as usize) as u16
 }
 
+fn qr_size(image: &str) -> (u16, u16) {
+    (
+        image.lines().next().map_or(0, |line| line.chars().count()) as u16,
+        image.lines().count() as u16,
+    )
+}
+
+fn draw_qr(frame: &mut Frame, image: &str, area: Rect) {
+    // Dense1x2 adds two blank rows on each edge. Keep the entire symbol
+    // when a longer approval URL needs slightly more than 24 rows.
+    let crop = (image.lines().count() as u16).saturating_sub(area.height);
+    frame.render_widget(
+        Paragraph::new(image).scroll((crop / 2, 0)).style(
+            Style::default()
+                .fg(Color::Rgb(0, 0, 0))
+                .bg(Color::Rgb(255, 255, 255)),
+        ),
+        area,
+    );
+}
+
+struct SignInLayout<'a> {
+    text: Rect,
+    link: Rect,
+    label: &'a str,
+    qr: Option<Rect>,
+}
+
+fn sign_in_layout<'a>(area: Rect, url: &'a str, image: Option<&str>) -> SignInLayout<'a> {
+    let mut text = area.inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    let mut width = text.width;
+    let qr = image.and_then(|image| {
+        let (w, h) = qr_size(image);
+        if w + 25 > text.width || h.saturating_sub(text.height) > 3 {
+            return None;
+        }
+        let h = h.min(text.height);
+        let rect = Rect::new(text.right() - w, text.bottom() - h, w, h);
+        text.width -= w + 2;
+        if rect.y < text.y + 3 || url.len() > usize::from(width) {
+            width = text.width;
+        }
+        Some(rect)
+    });
+    // The URL is serialized by url::Url, so each byte occupies one cell.
+    let rows = text.height.saturating_sub(5).max(1);
+    let label = if url.len() > usize::from(width) * usize::from(rows) {
+        "Open sign-in page"
+    } else {
+        url
+    };
+    let link = Rect::new(text.x, text.y + 2, width, wrapped_height(label, width));
+    SignInLayout {
+        text,
+        link,
+        label,
+        qr,
+    }
+}
+
+fn click_sign_in(page: &Page, area: Rect, mouse: MouseEvent) -> Option<Action> {
+    let challenge = page.sign_in.as_ref()?;
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left) || area.width < 20 || area.height < 6 {
+        return None;
+    }
+    let layout = sign_in_layout(area, &challenge.url, page.qr.as_deref());
+    let link = layout.link;
+    if !link.contains((mouse.column, mouse.row).into()) {
+        return None;
+    }
+    let offset = usize::from(mouse.row - link.y) * usize::from(link.width)
+        + usize::from(mouse.column - link.x);
+    (offset < layout.label.len()).then(|| open_link(challenge, &challenge.url))
+}
+
+fn render_sign_in(frame: &mut Frame, app: &App, challenge: &nyx::Challenge) {
+    let page = app.current();
+    let image = page.qr.as_deref();
+    let SignInLayout {
+        text,
+        link,
+        label,
+        qr,
+    } = sign_in_layout(frame.area(), &challenge.url, image);
+    if let (Some(image), Some(rect)) = (image, qr) {
+        draw_qr(frame, image, rect);
+    }
+    let accent = Style::default().fg(ACCENT);
+    let row = |y| Rect::new(text.x, y, text.width, 1);
+    frame.render_widget(
+        Paragraph::new(page.title.as_str()).style(accent.add_modifier(Modifier::BOLD)),
+        row(text.y),
+    );
+    frame.render_widget(
+        Paragraph::new(format!("Code: {}", visible(&challenge.code))),
+        row(text.y + 1),
+    );
+    frame.render_widget(
+        Paragraph::new(label)
+            .style(accent.add_modifier(Modifier::UNDERLINED))
+            .wrap(Wrap { trim: false }),
+        link,
+    );
+    let mut y = link.bottom();
+    if qr.is_some() {
+        frame.render_widget(Paragraph::new("Scan QR code or click"), row(y));
+        y += 1;
+    }
+    frame.render_widget(Paragraph::new("o  Open browser"), row(y));
+    let resume = if text.width < 23 {
+        "Enter  Continue"
+    } else {
+        "Enter  Continue sign-in"
+    };
+    frame.render_widget(Paragraph::new(resume).style(accent), row(y + 1));
+    y += 2;
+    if challenge.manual_url.is_some() && y + 2 < text.bottom() {
+        frame.render_widget(Paragraph::new("m  Manual sign-in"), row(y));
+        y += 1;
+    }
+    if y + 1 < text.bottom() {
+        frame.render_widget(Paragraph::new("q  Quit"), row(y));
+        y += 1;
+    }
+    frame.render_widget(
+        Paragraph::new(app.feedback.as_str())
+            .style(Style::default().fg(if app.failed {
+                Color::LightRed
+            } else {
+                Color::Green
+            }))
+            .wrap(Wrap { trim: false }),
+        Rect::new(text.x, y, text.width, text.bottom().saturating_sub(y)),
+    );
+}
+
 fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if area.width < 20 || area.height < 6 {
@@ -702,6 +1016,9 @@ fn render(frame: &mut Frame, app: &App) {
         return;
     }
     let page = app.current();
+    if let Some(challenge) = &page.sign_in {
+        return render_sign_in(frame, app, challenge);
+    }
     let wide = area.width >= 88 && page.input.is_none();
     let body = area.inner(Margin {
         horizontal: 1,
@@ -732,12 +1049,7 @@ fn render(frame: &mut Frame, app: &App) {
         intro,
     );
     if let Some(image) = &page.qr {
-        let width = image
-            .lines()
-            .next()
-            .map(|line| line.chars().count())
-            .unwrap_or(0) as u16;
-        let height = image.lines().count() as u16;
+        let (width, height) = qr_size(image);
         if width <= middle.width && height <= middle.height {
             let qr_area = Rect::new(
                 middle.x + (middle.width - width) / 2,
@@ -745,14 +1057,7 @@ fn render(frame: &mut Frame, app: &App) {
                 width,
                 height,
             );
-            frame.render_widget(
-                Paragraph::new(image.as_str()).style(
-                    Style::default()
-                        .fg(Color::Rgb(0, 0, 0))
-                        .bg(Color::Rgb(255, 255, 255)),
-                ),
-                qr_area,
-            );
+            draw_qr(frame, image, qr_area);
         } else {
             frame.render_widget(
                 Paragraph::new("Open the URL above or enlarge the window to scan the code.")
@@ -848,6 +1153,7 @@ enum TerminalMode {
 struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     mode: TerminalMode,
+    mouse: bool,
 }
 
 impl Screen {
@@ -855,6 +1161,7 @@ impl Screen {
         let mut screen = Self {
             terminal: Terminal::new(CrosstermBackend::new(io::stdout()))?,
             mode: TerminalMode::Original,
+            mouse: false,
         };
         screen.enter()?;
         Ok(screen)
@@ -874,6 +1181,7 @@ impl Screen {
     fn leave(&mut self) -> Result<()> {
         if self.mode != TerminalMode::Original {
             self.mode = TerminalMode::Transition;
+            let mouse = self.capture_mouse(false);
             let raw = disable_raw_mode();
             let screen = execute!(
                 self.terminal.backend_mut(),
@@ -883,11 +1191,25 @@ impl Screen {
             );
             raw?;
             screen?;
+            mouse?;
             self.mode = TerminalMode::Original;
         }
         Ok(())
     }
+    fn capture_mouse(&mut self, enable: bool) -> Result<()> {
+        if self.mouse != enable {
+            if enable {
+                self.mouse = true;
+                execute!(self.terminal.backend_mut(), EnableMouseCapture)?;
+            } else {
+                execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
+                self.mouse = false;
+            }
+        }
+        Ok(())
+    }
     fn draw(&mut self, app: &App) -> Result<()> {
+        self.capture_mouse(app.current().sign_in.is_some())?;
         self.terminal.draw(|frame| render(frame, app))?;
         Ok(())
     }
@@ -916,7 +1238,7 @@ fn authorization_page(tool: Tool, challenge: nyx::Challenge) -> Page {
     page.item(
         "Continue sign-in",
         "Check whether you have approved access.",
-        Action::Resume(tool),
+        Action::Resume(tool, challenge.request_id.clone()),
     );
     page.item(
         "Open browser",
@@ -970,6 +1292,13 @@ fn open_authorization(app: &mut App, tool: Tool, url: &str, request_id: &str) ->
 }
 
 fn authorization_feedback(app: &mut App, opened: bool) {
+    if app.current().sign_in.is_some() && !opened {
+        app.message(
+            "Could not open the browser. Scan the QR code or open the link manually.",
+            true,
+        );
+        return;
+    }
     app.current_mut().selected = usize::from(!opened);
     if opened {
         app.message(
@@ -1046,8 +1375,10 @@ fn busy(action: &Action) -> Option<&'static str> {
             Some("Installing the official tool. The installer will use this terminal…")
         }
         Action::Login(_) => Some("Opening NyxID sign-in…"),
-        Action::Resume(_) => Some("Checking for browser approval…"),
-        Action::Configure(_) => Some("Loading your account and compatible connections…"),
+        Action::Resume(..) => Some("Checking for browser approval…"),
+        Action::Client(_) | Action::Configure(_) => {
+            Some("Loading your account and compatible connections…")
+        }
         Action::Connect(..) => Some("Preparing the provider connection page…"),
         Action::Models(..) => Some("Loading models for this connection…"),
         Action::Verify | Action::Logout => Some("Checking account status…"),
@@ -1180,6 +1511,17 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             }
             app.pages.pop();
         }
+        Action::Client(tool) => {
+            app.pages.push(client_page(
+                store,
+                tool,
+                store.installations(tool).available(),
+            )?);
+        }
+        Action::Saved(tool, snapshot) => {
+            app.pages
+                .push(project_page(tool, snapshot, std::env::current_dir()?)?);
+        }
         Action::Tool(tool) => {
             app.pages.push(tool_page(store, tool)?);
             if tool != Tool::Nyxid
@@ -1197,6 +1539,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::Install(tool, update) => {
             screen.handoff(|| store.install(tool, update))?;
             app.reset_tool(store, tool)?;
+            if app.starting {
+                app.pages.push(client_page(store, tool, true)?);
+            }
             app.message(format!("{} is ready.", tool.label()), false);
         }
         Action::Login(tool) => {
@@ -1204,6 +1549,10 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 println!("Opening NyxID sign-in…");
                 Nyx::new(store)?.login()
             })?;
+            if app.starting {
+                app.pages = vec![sign_in_page(challenge)?];
+                return Ok(true);
+            }
             app.pages.push(authorization_page(tool, challenge.clone()));
             return open_authorization(app, tool, &challenge.url, &challenge.request_id);
         }
@@ -1211,11 +1560,15 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             return open_authorization(app, tool, &url, &id);
         }
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
-        Action::Resume(tool) => {
+        Action::Resume(tool, id) => {
             let nyx = Nyx::new(store)?;
-            if let Err(error) = nyx.resume_once() {
+            if let Err(error) = nyx.resume_once(&id) {
                 // A denied or expired request has no usable link. Retryable failures keep it.
-                if matches!(nyx.pending_challenge(), Ok(None)) {
+                if nyx.pending_challenge()?.is_none_or(|c| c.request_id != id) {
+                    if app.starting {
+                        app.pages = vec![retry_sign_in()];
+                        return Err(error);
+                    }
                     app.reset_tool(store, tool)?;
                     let page = app.current_mut();
                     if let Some(index) = page
@@ -1278,9 +1631,22 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         )),
         Action::Select(tool, service, model) => {
             ensure!(!model.is_empty(), "Enter a model ID");
-            let value = Nyx::new(store)?.selection(&service, &model)?;
-            store.select(tool, value)?;
+            let nyx = Nyx::new(store)?;
+            let value = nyx.selection(&service, &model)?;
+            store.select(tool, value.clone())?;
             app.reset_tool(store, tool)?;
+            if app.starting {
+                let saved = nyx
+                    .settings(tool)?
+                    .current
+                    .filter(|revision| revision.selection == value)
+                    .context("The saved model changed. Choose the client again")?;
+                app.pages.push(project_page(
+                    tool,
+                    saved.snapshot_id,
+                    std::env::current_dir()?,
+                )?);
+            }
             app.message(format!("Applied model {}.", visible(model)), false);
         }
         Action::History(tool) => {
@@ -1312,8 +1678,32 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.reset_tool(store, tool)?;
             app.message("Restored the selected model.", false);
         }
+        Action::Folder(tool, id, dir) => *app.current_mut() = project_page(tool, id, dir)?,
+        Action::CloneHere(tool, id, dir) => {
+            app.pages.push(Page::form(
+                "Clone a Git repository",
+                "Enter an HTTPS or SSH URL. Git uses your credentials. Omit passwords and tokens.",
+                Field::Repository(tool, id, dir),
+                String::new(),
+            ));
+        }
+        Action::CloneName(tool, id, dir, address) => {
+            let name = crate::project::repository_name(&address)?.to_owned();
+            app.pages.push(Page::form(
+                "New folder name",
+                &format!("Clone into {} and launch {}. Ctrl-U clears the name.", dir.display().to_string().escape_debug(), tool.label()),
+                Field::Destination(tool, id, dir, address),
+                name,
+            ));
+        }
+        Action::OpenProject(tool, id, project) => {
+            ensure!(!project.directory.as_os_str().is_empty(), "Enter a single new folder name");
+            let status = screen.handoff(|| launch::run(store, tool, &[], Some(&id), Some(&project)))?;
+            app.reset_tool(store, tool)?;
+            app.message(format!("{} exited with status {status}.", tool.label()), status != 0);
+        }
         Action::Launch(tool, displayed) => {
-            let result = screen.handoff(|| launch::run(store, tool, &[], Some(&displayed)));
+            let result = screen.handoff(|| launch::run(store, tool, &[], Some(&displayed), None));
             app.reset_tool(store, tool)?;
             let status = result?;
             app.message(
@@ -1394,8 +1784,15 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
     Ok(true)
 }
 
+pub fn start(store: &Store) -> Result<i32> {
+    interact(store, App::with_root(retry_sign_in(), true))
+}
+
 pub fn run(store: &Store) -> Result<i32> {
-    let mut app = App::new(store);
+    interact(store, App::new(store))
+}
+
+fn interact(store: &Store, mut app: App) -> Result<i32> {
     if let (Some(dir), Some(result)) = (
         std::env::var_os("NYX_LLM_BROWSER_DIR"),
         std::env::var("NYX_LLM_BROWSER_RESULT")
@@ -1410,7 +1807,9 @@ pub fn run(store: &Store) -> Result<i32> {
         nyx::browser_url(&url)?;
         std::fs::remove_file(dir.join("url"))?;
         std::fs::remove_file(dir.join("tool"))?;
-        app.reset_tool(store, tool)?;
+        if !app.starting || tool != Tool::Nyxid {
+            app.reset_tool(store, tool)?;
+        }
         let request = dir.join("request");
         if request.try_exists()? {
             let id = std::fs::read_to_string(&request)?;
@@ -1419,7 +1818,11 @@ pub fn run(store: &Store) -> Result<i32> {
             if let Some(challenge) = pending.filter(|c| {
                 c.request_id == id && (c.url == url || c.manual_url.as_deref() == Some(url.as_str()))
             }) {
-                app.pages.push(authorization_page(tool, challenge));
+                if app.starting {
+                    app.pages = vec![sign_in_page(challenge)?];
+                } else {
+                    app.pages.push(authorization_page(tool, challenge));
+                }
                 authorization_feedback(&mut app, result == "opened");
             } else {
                 app.message(
@@ -1431,12 +1834,27 @@ pub fn run(store: &Store) -> Result<i32> {
             app.pages.push(form_page(tool, &url));
             form_feedback(&mut app, result == "opened");
         }
+    } else if app.starting {
+        let nyx = Nyx::new(store)?;
+        match nyx.token() {
+            Ok(_) => app.pages = vec![clients_page(store)],
+            Err(error) if std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty()) => {
+                return Err(error);
+            }
+            Err(_) => match nyx.login().and_then(sign_in_page) {
+                Ok(page) => app.pages = vec![page],
+                Err(error) => app.message(visible(format!("{error:#}")), true),
+            },
+        }
     }
     let mut screen = Screen::new()?;
     loop {
         screen.draw(&app)?;
         let action = match event::read()? {
             Event::Key(key) => app.current_mut().key(key),
+            Event::Mouse(mouse) if screen.mouse => {
+                click_sign_in(app.current(), screen.terminal.get_frame().area(), mouse)
+            }
             Event::Paste(text) => {
                 app.current_mut().paste(&text);
                 None
@@ -1471,6 +1889,142 @@ mod tests {
     use ratatui::backend::TestBackend;
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn start_keeps_qr_click_and_keys_on_the_same_request() -> Result<()> {
+        let url =
+            "https://id.example/device?user_code=NX-1234&key_source=new&scopes=read,write,proxy";
+        let page = sign_in_page(nyx::Challenge {
+            url: url.into(),
+            manual_url: Some("https://id.example/manual".into()),
+            code: "NX-1234".into(),
+            request_id: "original".into(),
+        })?;
+        let mut app = App::with_root(page, true);
+        assert_eq!(app.current().qr, Page::qr(url, None)?.qr);
+        for (w, h, show_qr) in [(80, 24, true), (38, 10, false), (20, 6, false)] {
+            let mut term = Terminal::new(TestBackend::new(w, h))?;
+            term.draw(|frame| render(frame, &app))?;
+            let cells = &term.backend().buffer().content;
+            let displayed: String = cells.iter().map(|c| c.symbol()).collect();
+            assert!(displayed.contains("NX-1234") && displayed.contains("Enter"));
+            assert!(displayed.contains("Open browser") && !displayed.contains("original"));
+            let area = Rect::new(0, 0, w, h);
+            let layout = sign_in_layout(area, url, app.current().qr.as_deref());
+            assert_eq!(layout.qr.is_some(), show_qr);
+            if let Some(rect) = layout.qr {
+                for (y, line) in app.current().qr.as_ref().unwrap().lines().enumerate() {
+                    for (x, ch) in line.chars().enumerate() {
+                        let cell = &term.backend().buffer()[(rect.x + x as u16, rect.y + y as u16)];
+                        assert_eq!(cell.symbol(), ch.to_string());
+                        assert_eq!(cell.bg, Color::Rgb(255, 255, 255));
+                    }
+                }
+            }
+            let click = |column, row| MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            for (index, ch) in layout.label.chars().enumerate() {
+                let x = 1 + index as u16 % layout.link.width;
+                let y = 2 + index as u16 / layout.link.width;
+                assert_eq!(term.backend().buffer()[(x, y)].symbol(), ch.to_string());
+                assert!(matches!(
+                    click_sign_in(app.current(), area, click(x, y)),
+                    Some(Action::OpenAuthorization(Tool::Nyxid, link, id)) if link == url && id == "original"
+                ));
+            }
+            assert!(click_sign_in(app.current(), area, click(0, 2)).is_none());
+            assert!(click_sign_in(app.current(), area, click(1, 1)).is_none());
+        }
+        assert!(matches!(
+            app.current_mut().key(press(KeyCode::Char('o'))),
+            Some(Action::OpenAuthorization(Tool::Nyxid, link, id)) if link == url && id == "original"
+        ));
+        authorization_feedback(&mut app, false);
+        assert!(app.failed);
+        assert!(matches!(
+            app.current_mut().key(press(KeyCode::Enter)),
+            Some(Action::Resume(Tool::Nyxid, id)) if id == "original"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn long_approval_url_loses_only_blank_rows_on_a_standard_terminal() -> Result<()> {
+        let url = "https://accounts.example.test/login/agent-key?user_code=ABCD-1234&key_source=new&key_name=nyx-llm&permissions=read%2Cwrite%2Cproxy";
+        let page = sign_in_page(nyx::Challenge {
+            url: url.into(),
+            manual_url: None,
+            code: "ABCD-1234".into(),
+            request_id: "id".into(),
+        })?;
+        let app = App::with_root(page, true);
+        let mut term = Terminal::new(TestBackend::new(80, 24))?;
+        term.draw(|frame| render(frame, &app))?;
+        let image = app.current().qr.as_deref().unwrap();
+        assert!(image.lines().count() > 24);
+        let expected: String = image.chars().filter(|c| !c.is_whitespace()).collect();
+        let actual: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .filter(|cell| cell.bg == Color::Rgb(255, 255, 255))
+            .map(|cell| cell.symbol().trim())
+            .collect();
+        assert_eq!(actual, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn start_offers_installation_or_reuses_the_displayed_model() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store(dir.path().to_owned());
+        let mut clients = clients_page(&store);
+        assert!(matches!(
+            clients.key(press(KeyCode::Enter)),
+            Some(Action::Client(Tool::Codex))
+        ));
+        clients.key(press(KeyCode::End));
+        assert!(matches!(
+            clients.key(press(KeyCode::Enter)),
+            Some(Action::Client(Tool::Agy))
+        ));
+        let tool = Tool::Codex;
+        let mut missing = client_page(&store, tool, false)?;
+        assert!(matches!(
+            missing.key(press(KeyCode::Enter)),
+            Some(Action::Install(Tool::Codex, false))
+        ));
+        let nyx = Nyx::new(&store)?;
+        store.select(
+            tool,
+            crate::state::Selection {
+                id: "work".into(),
+                name: "Work".into(),
+                base: nyx.base.clone(),
+                endpoint: format!("{}/proxy", nyx.base),
+                pin_instance: true,
+                model: "chosen".into(),
+            },
+        )?;
+        let saved = nyx.settings(tool)?.current.unwrap();
+        let mut page = client_page(&store, tool, true)?;
+        assert!(page.intro.contains("chosen") && page.intro.contains("work"));
+        assert!(matches!(
+            page.key(press(KeyCode::Enter)),
+            Some(Action::Saved(Tool::Codex, id)) if id == saved.snapshot_id
+        ));
+        page.key(press(KeyCode::Down));
+        assert!(matches!(
+            page.key(press(KeyCode::Enter)),
+            Some(Action::Configure(Tool::Codex))
+        ));
+        Ok(())
     }
 
     #[test]
@@ -1611,12 +2165,7 @@ mod tests {
         assert_eq!(page.qr, Page::qr(url, None)?.qr);
         let image = page.qr.as_deref().unwrap();
         assert!(image.lines().next().unwrap().chars().all(|c| c == ' '));
-        let app = App {
-            pages: vec![page],
-            feedback: String::new(),
-            failed: false,
-            open_on_host: false,
-        };
+        let app = App::with_root(page, false);
         for (w, h, enough_room) in [(80, 32, true), (44, 12, false)] {
             let mut term = Terminal::new(TestBackend::new(w, h))?;
             term.draw(|frame| render(frame, &app))?;
@@ -1639,12 +2188,7 @@ mod tests {
             code: "ABC-123".into(),
             request_id: "1234".into(),
         };
-        let mut app = App {
-            pages: vec![authorization_page(Tool::Codex, request)],
-            feedback: String::new(),
-            failed: false,
-            open_on_host: false,
-        };
+        let mut app = App::with_root(authorization_page(Tool::Codex, request), false);
         authorization_feedback(&mut app, false);
         assert!(app.failed && app.feedback.contains("QR code"));
         assert!(
@@ -1654,7 +2198,7 @@ mod tests {
         assert!(!app.failed);
         assert!(matches!(
             app.current_mut().key(press(KeyCode::Enter)),
-            Some(Action::Resume(Tool::Codex))
+            Some(Action::Resume(Tool::Codex, _))
         ));
     }
 
@@ -1665,12 +2209,7 @@ mod tests {
             page.item(format!("Configuration {i}"), "", Action::Back);
         }
         page.key(press(KeyCode::End));
-        let app = App {
-            pages: vec![page],
-            feedback: String::new(),
-            failed: false,
-            open_on_host: false,
-        };
+        let app = App::with_root(page, false);
         let mut term = Terminal::new(TestBackend::new(38, 10))?;
         term.draw(|frame| render(frame, &app))?;
         let cells: String = term
@@ -1696,12 +2235,7 @@ mod tests {
                 request_id: "abcd".into(),
             },
         );
-        let app = App {
-            pages: vec![page],
-            feedback: String::new(),
-            failed: false,
-            open_on_host: false,
-        };
+        let app = App::with_root(page, false);
         let mut term = Terminal::new(TestBackend::new(44, 12))?;
         term.draw(|frame| render(frame, &app))?;
         let contents: String = term

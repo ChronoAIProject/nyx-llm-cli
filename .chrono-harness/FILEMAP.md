@@ -7,6 +7,7 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | Cargo.toml | 本仓，Rust 单包和依赖 | Cargo 构建 CLI、TUI，以及 Rust 验收程序 | 两个 Docker 入口，首次下载成本随平台变化 |
 | Cargo.lock | Cargo，依赖解析结果 | Docker 内以 --locked 固定依赖 | 两个 Docker 入口 |
 | src/main.rs | CLI，argv、TTY 属性 | 分派状态、工具、NyxID 和启动操作，传回退出码 | 离线 CLI 与 PTY |
+| src/project.rs | 项目目录，用户路径、Git 地址 | start 和 open 复用目录校验与 Git 克隆，供 launch 设置客户端工作目录 | Rust 单测和离线 PTY，Git 命令使用 mock。网络成本未知 |
 | src/ui.rs | 终端，按键、尺寸和操作结果 | Ratatui 渲染工具、登录、连接、模型和历史页面。复用同一操作层 | 离线终端和渲染检查 |
 | src/tools.rs | 工具管理，用户 PATH、安装位置和官方安装器 | 查找用户已有 CLI，缺失时安装，按安装来源更新 | 离线隔离检查，联网实际安装，耗时随供应商下载变化 |
 | src/nyx.rs | 身份与连接，部署地址、应用 profile、NyxID 输出 | 首次授权、恢复请求、连接创建和发现 | 边界单测和官方 NyxID 联网验收 |

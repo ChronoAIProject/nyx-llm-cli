@@ -2,6 +2,7 @@ mod launch;
 mod nyx;
 mod platform;
 mod profiles;
+mod project;
 mod state;
 mod tools;
 mod ui;
@@ -32,6 +33,19 @@ enum Switch {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Sign in, choose a model and open a project
+    Start,
+    /// Use the saved model in a project. Pass client options after --
+    Open {
+        tool: Tool,
+        /// Existing directory, or a new directory for --clone
+        directory: std::path::PathBuf,
+        /// Clone an HTTPS or SSH repository before launching
+        #[arg(long = "clone", value_name = "URL")]
+        repository: Option<String>,
+        #[arg(last = true)]
+        arguments: Vec<String>,
+    },
     /// Open the full-screen terminal interface
     Tui,
     /// Show detected CLI locations and selected models
@@ -254,12 +268,15 @@ fn execute(app: App) -> Result<i32> {
         Action::Profile { command, confirmed } => {
             return profile(&store, command, yes || confirmed);
         }
-        Action::Tui => {
+        mode @ (Action::Tui | Action::Start) => {
             ensure!(
                 io::stdin().is_terminal() && io::stdout().is_terminal(),
                 "The terminal interface requires an interactive terminal"
             );
-            return ui::run(&store);
+            return match mode {
+                Action::Start => ui::start(&store),
+                _ => ui::run(&store),
+            };
         }
         Action::Status => {
             let nyx = Nyx::new(&store)?;
@@ -488,7 +505,11 @@ fn execute(app: App) -> Result<i32> {
             store.restore(tool, &nyx.base, &snapshot)?;
             println!("Configuration restored")
         }
-        Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments, None),
+        Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments, None, None),
+        Action::Open { tool, directory, repository, arguments } => {
+            let project = project::Project { directory, repository };
+            return launch::run(&store, tool, &arguments, None, Some(&project));
+        }
     }
     Ok(0)
 }

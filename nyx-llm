@@ -19,7 +19,7 @@ terminal=
 if [ -t 0 ] && [ -t 1 ]; then terminal=-t; fi
 # Only an interactive TUI needs to hand a browser request to the desktop.
 # A CLI invocation retains its original terminal and exit status.
-if [ -z "$terminal" ] || { [ "$#" -gt 0 ] && [ "$1" != tui ]; }; then
+if [ -z "$terminal" ] || { [ "$#" -gt 0 ] && [ "$1" != tui ] && [ "$1" != start ]; }; then
     exec docker run --rm -i $terminal --init --cap-drop ALL --security-opt no-new-privileges \
         --mount type=volume,src=nyx-llm-home,dst=/home/tester \
         --mount type=volume,src=nyx-llm-work,dst=/workspace \

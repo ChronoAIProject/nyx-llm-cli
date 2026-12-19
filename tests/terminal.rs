@@ -563,6 +563,173 @@ fn saved_profiles_remain_listable_when_the_current_settings_link_is_broken() -> 
 }
 
 #[test]
+fn start_signs_in_selects_a_model_browses_and_returns_to_clone() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::start()?;
+    let root = fixture.home.path();
+    let projects = root.join("projects");
+    fs::create_dir(&projects)?;
+    fs::create_dir(projects.join("local work"))?;
+    fs::write(root.join("nyxid"), format!(r#"#!/bin/sh
+set -eu
+case "$2" in
+  resume)
+    test "$3" = original
+    umask 077
+    p="$HOME/.nyxid/profiles/nyx-llm"
+    mkdir -p "$p"
+    echo agent_key > "$p/auth_kind"
+    echo {} > "$p/base_url"
+    echo test-token > "$p/token"
+    echo '{{"status":"authenticated","auth":{{"auth_kind":"agent_key"}},"profile":"nyx-llm"}}'
+    ;;
+  *)
+    echo '{{"verification_uri":"https://example.test/approve","user_code":"ABCD-1234","request_id":"original"}}'
+    ;;
+esac
+"#, fixture.base))?;
+    fs::write(root.join("codex"), "#!/bin/sh\necho \"client in $PWD\"\n")?;
+    fs::write(root.join("git"), "#!/bin/sh\ntest \"$3\" = https://host/org/new.git\n")?;
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    fs::write(root.join(opener), r#"#!/bin/sh
+echo "$1" >> "$HOME/links"
+test ! -f "$HOME/opened" || exit 1
+: > "$HOME/opened"
+"#)?;
+    for tool in ["nyxid", "git", "codex", opener] {
+        fs::set_permissions(root.join(tool), fs::Permissions::from_mode(0o700))?;
+    }
+    let start = || {
+        let mut command = fixture.command();
+        command.arg("start").env_remove("NYXID_TOKEN")
+            .current_dir(&projects).env("PATH", format!("{}:/usr/bin:/bin", root.display()));
+        Pty::start(command)
+    };
+    let mut p = start()?;
+    p.expect("https://example.test/approve")?;
+    p.send(b"\x1b[<0;2;3M\x1b[<0;2;3m")?;
+    p.expect("access")?;
+    p.send(b"o")?;
+    p.expect("manually")?;
+    assert_eq!(fs::read_to_string(root.join("links"))?, "https://example.test/approve\n".repeat(2));
+    p.send(b"\r")?;
+    p.expect("Antigravity")?;
+    p.send(b"\r")?;
+    p.expect("personal")?;
+    p.send(b"\r")?;
+    p.expect("sample-a")?;
+    p.send(b"\r")?;
+    p.expect("Clone")?;
+    p.send(b"jjj\r\r")?;
+    p.expect(&format!("client in {}/local work", projects.display()))?;
+    p.send(b"q")?;
+    assert!(p.child.wait()?.success());
+
+    let mut p = start()?;
+    p.expect("Antigravity")?;
+    p.send(b"\r")?;
+    p.expect("sample-a")?;
+    p.send(b"\rj\r")?;
+    p.expect("HTTPS")?;
+    p.send(b"\x1b[200~https://host/org/new.git\x1b[201~\r")?;
+    p.expect("Ctrl-U")?;
+    p.send(b"\r")?;
+    p.expect(&format!("client in {}/new", projects.display()))?;
+    p.send(b"q")?;
+    assert!(p.child.wait()?.success());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Local latency measurement with the release binary"]
+fn project_startup_latency() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::start()?;
+    let root = f.home.path();
+    fs::write(root.join("codex"), "#!/bin/sh\necho started\n")?;
+    fs::set_permissions(root.join("codex"), fs::Permissions::from_mode(0o700))?;
+    f.call(&["configure", "codex", "--service", "work", "--model", "sample-a"])?;
+    for mode in ["start", "open"] {
+        let mut timings = Vec::new();
+        for _ in 0..20 {
+            let mut command = f.command();
+            command.current_dir(root).env("PATH", root).arg(mode);
+            let now = Instant::now();
+            if mode == "start" {
+                let mut p = Pty::start(command)?;
+                p.expect("Antigravity")?;
+                timings.push(now.elapsed().as_micros());
+                p.send(b"q")?;
+                assert!(p.child.wait()?.success());
+            } else {
+                let output = command.args(["codex", "."]).output()?;
+                timings.push(now.elapsed().as_micros());
+                assert_eq!(output.stdout, b"started\n");
+                assert!(output.status.success());
+            }
+        }
+        timings.sort_unstable();
+        eprintln!("{mode} n=20 p50={} us p95={} us", timings[9], timings[18]);
+    }
+    Ok(())
+}
+
+#[test]
+fn open_project_uses_git_credentials_and_preserves_client_arguments() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::start()?;
+    f.call(&["configure", "codex", "--service", "work", "--model", "sample-a"])?;
+    let root = f.home.path();
+    fs::write(root.join("codex"), r#"#!/bin/sh
+echo "vendor:$PWD"
+for arg do printf '<%s>\n' "$arg"; done
+exit 17
+"#)?;
+    fs::write(root.join("git"), r#"#!/bin/sh
+set -eu
+test "$#" = 4
+test "$1" = clone
+test "$2" = --
+test "$4" = .
+test "$HOME" = "$PATH"
+test "$GIT_CONFIG_GLOBAL" = "$HOME/.gitconfig"
+test "$SSH_AUTH_SOCK" = "$HOME/ssh-agent"
+test -z "${NYXID_TOKEN+x}"
+test "$GIT_ALLOW_PROTOCOL" = https:ssh
+test "$3" = git@host:org/repo.git || exit 128
+printf '%s' "$3" > cloned
+"#)?;
+    for tool in ["codex", "git"] {
+        fs::set_permissions(root.join(tool), fs::Permissions::from_mode(0o700))?;
+    }
+    let run = |args: &[&str]| {
+        f.command().current_dir(root)
+            .env("PATH", root)
+            .env("GIT_CONFIG_GLOBAL", root.join(".gitconfig"))
+            .env("SSH_AUTH_SOCK", root.join("ssh-agent"))
+            .args(["open", "codex", "my project"]).args(args).output()
+    };
+    for url in ["https://host/org/denied", "--config", "ext::evil"] {
+        let output = run(&["--clone", url])?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!root.join("my project").exists());
+    }
+    let url = "git@host:org/repo.git";
+    let output = run(&["--clone", url, "--", "--dir", "two words"])?;
+    assert_eq!(output.status.code(), Some(17), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains(&format!("vendor:{}/my project", root.display())));
+    assert!(stdout.contains("<--dir>\n<two words>"));
+    let existing = run(&["--clone", url])?;
+    assert_eq!(existing.status.code(), Some(1));
+    assert!(existing.stdout.is_empty());
+    assert_eq!(fs::read_to_string(root.join("my project/cloned"))?, url);
+    assert_eq!(run(&[])?.status.code(), Some(17));
+    Ok(())
+}
+
+#[test]
 fn launch_rechecks_the_selection_shown_in_the_terminal() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::start()?;
