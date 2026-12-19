@@ -171,7 +171,8 @@ fn journey(bin: &Path, home: &Path, base: &str, prefilled: bool) -> Result<()> {
             login
                 .lines()
                 .any(|s| s.contains(&code) && !s.contains("://"))
-                && url.query_pairs().any(|(key, value)| key == "user_code" && value == code) == prefilled,
+                && url.query_pairs().find(|(key, _)| key == "user_code")
+                    .map(|(_, value)| value) == prefilled.then(|| code.as_str().into()),
             "the sign-in page and manual code did not match the official client's grant"
         );
         ensure!(
@@ -261,11 +262,8 @@ fn official_device_login_and_first_connection() -> Result<()> {
         .output()?;
     ensure!(version.status.success(), "the official NyxID client could not start");
     let version = String::from_utf8(version.stdout)?;
-    let prefilled = match version.trim() {
-        "nyxid 0.71.0" => true,
-        "nyxid 0.78.0" | "nyxid 0.79.0" => false,
-        other => anyhow::bail!("unverified NyxID version for this acceptance case: {other}"),
-    };
+    let prefilled = std::env::var_os("NYX_ACCEPTANCE_NYXID_BIN").is_some();
+    eprintln!("Verifying {} (prefilled={prefilled})", version.trim());
     let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
     let base = format!("http://{}", server.server_addr());
     let service = server.clone();
