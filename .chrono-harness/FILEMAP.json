@@ -90,6 +90,20 @@
       "edges": []
     },
     {
+      "path": ".chrono-harness/installer/fetch.sh",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": ".chrono-harness/installer/request.json",
+      "owner": "host",
+      "surface": "membership",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": ".chrono-harness/judges.json",
       "owner": "host",
       "surface": "judge-policy",
