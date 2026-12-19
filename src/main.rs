@@ -1,5 +1,6 @@
 mod launch;
 mod nyx;
+mod platform;
 mod profiles;
 mod state;
 mod tools;
@@ -408,9 +409,14 @@ fn execute(app: App) -> Result<i32> {
         }
         Action::Models { tool, service } => {
             let n = Nyx::new(&store)?;
-            let s = n.service(tool, &service)?;
-            let models = n.models(&s)?;
-            if models.is_empty() {
+            let mut s = n.service(tool, &service)?;
+            let models = n.models(&mut s)?;
+            if s.id == nyx::PLATFORM_ID {
+                eprintln!("{}", s.name);
+                if models.is_empty() {
+                    eprintln!("No eligible platform models. Check account access or choose another connection with nyx-llm services agy");
+                }
+            } else if models.is_empty() {
                 eprintln!(
                     "No models listed. Replace MODEL_ID with an ID from your provider.\nnyx-llm configure {} --service '{}' --model MODEL_ID",
                     tool.name(),

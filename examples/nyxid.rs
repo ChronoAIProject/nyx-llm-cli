@@ -261,6 +261,14 @@ fn main() -> Result<()> {
     )?;
     let token = field(&grant, "full_key")?;
     verify(&http, token, id)?;
+    let login = fs::read_to_string("/tmp/sign-in")?;
+    let code = login.lines().find_map(|line| line.strip_prefix("Device code: "))
+        .filter(|s| !s.is_empty()).context("Missing device code")?;
+    let decision = post("auth/agent-key/approve", jwt, json!({
+        "user_code":code,
+        "selection":{"kind":"existing","api_key_id":field(&grant, "id")?}
+    }))?;
+    ensure!(decision["ok"] == true, "Local device approval failed");
     let denied = http
         .get("http://127.0.0.1:3001/api/v1/keys")
         .set("Authorization", "Bearer invalid")
@@ -274,7 +282,6 @@ fn main() -> Result<()> {
     measure(&http, token, id)?;
     fs::write("/tmp/model", p.model)?;
     fs::write("/tmp/connection", id)?;
-    fs::write("/tmp/agent-key", token)?;
     Ok(())
 }
 
