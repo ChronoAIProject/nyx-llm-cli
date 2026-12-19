@@ -29,6 +29,12 @@ impl Fixture {
         }))))
     }
     fn with_keys(keys: Value) -> Result<Self> {
+        Self::with_catalog(keys, |_| (404, json!({})))
+    }
+    fn with_catalog(
+        keys: Value,
+        catalog: impl Fn(&str) -> (u16, Value) + Send + 'static,
+    ) -> Result<Self> {
         let home = tempfile::tempdir()?;
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
         let base = format!("http://{}", server.server_addr());
@@ -63,6 +69,9 @@ impl Fixture {
                             }
                         }
                         "/api/v1/keys" => (200, json!({"keys":keys})),
+                        url if url.starts_with("/api/v1/llm/models")
+                            && req.method() == &tiny_http::Method::Get => catalog(url),
+                        "/api/v1/proxy/s/google/models?_nyxid_via=work" => (403, json!({})),
                         "/api/v1/proxy/s/shared/models?_nyxid_via=gateway-73" => {
                             let models: Vec<_> = (0..80).map(|i| format!("team/qjk-{i}")).collect();
                             (200, json!({"data":models}))
@@ -239,10 +248,10 @@ fn cli_guides_empty_recommendations_and_keeps_all_connections_pipeable() -> Resu
 #[test]
 fn cli_suggests_adding_a_provider_when_even_all_is_empty() -> Result<()> {
     let f = Fixture::with_keys(json!([]))?;
-    let out = f.command().args(["services", "agy", "--all"]).output()?;
+    let out = f.command().args(["services", "codex", "--all"]).output()?;
     assert!(out.status.success() && out.stdout.is_empty());
     let hint = String::from_utf8(out.stderr)?;
-    assert!(hint.contains("nyx-llm connect agy"), "{hint:?}");
+    assert!(hint.contains("nyx-llm connect codex"), "{hint:?}");
     Ok(())
 }
 
@@ -263,6 +272,134 @@ fn cli_offers_manual_configuration_without_printing_a_fake_model() -> Result<()>
             && hint.contains("--model"),
         "{hint:?}"
     );
+    Ok(())
+}
+
+fn google_keys() -> Value {
+    json!(["work", "personal"].map(|id| json!({
+        "id":id, "slug":"google", "name":"Google", "catalog_service_slug":"llm-google-ai",
+        "connected":true, "credential_binding":"user"
+    })))
+}
+
+fn catalog_page(url: &str) -> (u16, Value) {
+    let model = json!({
+        "id":"nyxid/gemini-4-hydrogen", "availability":"request_dependent",
+        "capabilities":{"protocols":["openai_chat"], "tools":true,
+            "input_modalities":["text"], "output_modalities":["text"]}
+    });
+    match url {
+        "/api/v1/llm/models" => {
+            let mut unavailable = model.clone();
+            unavailable["id"] = json!("nyxid/unavailable");
+            unavailable["availability"] = json!("unavailable");
+            let mut wrong_protocol = model.clone();
+            wrong_protocol["id"] = json!("nyxid/wrong-protocol");
+            wrong_protocol["capabilities"]["protocols"] = json!(["openai_responses"]);
+            let mut no_tools = model;
+            no_tools["id"] = json!("nyxid/no-tools");
+            no_tools["capabilities"]["tools"] = json!(false);
+            (200, json!({"models":[unavailable, wrong_protocol, no_tools],"next_after":"nyxid/cursor"}))
+        }
+        "/api/v1/llm/models?after=nyxid%2Fcursor" => {
+            (200, json!({"models":[model,model],"next_after":null}))
+        }
+        _ => (400, json!({})),
+    }
+}
+
+#[test]
+fn agy_appends_platform_without_querying_it_on_personal_failures() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let f = Fixture::with_catalog(google_keys(), move |url| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        catalog_page(url)
+    })?;
+    for tool in ["codex", "claude"] {
+        assert!(!f.call(&["services", tool, "--all"])?.contains("nyxid-platform"));
+        let out = f.command().args(["models", tool, "--service", "nyxid-platform"]).output()?;
+        assert!(!out.status.success());
+    }
+    f.call(&["configure", "agy", "--service", "work", "--model", "own-model"])?;
+    let denied = f.command().args(["models", "agy", "--service", "work"]).output()?;
+    assert!(!denied.status.success() && String::from_utf8(denied.stderr)?.contains("403"));
+    assert!(f.call(&["status"])?.contains("own-model"));
+    let services = f.call(&["services", "agy"])?;
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let ids: Vec<_> = services.lines().map(|line| line.split('\t').next().unwrap()).collect();
+    assert_eq!(ids, ["work", "personal", "nyxid-platform"]);
+    assert!(services.contains("billed separately"));
+    assert!(services.ends_with(&format!("{}/api/v1/llm/gateway/v1/chat/completions\n", f.base)));
+    Ok(())
+}
+
+#[test]
+fn platform_selection_requires_an_eligible_full_id_and_saves_the_gateway() -> Result<()> {
+    let f = Fixture::with_catalog(google_keys(), catalog_page)?;
+    let listing = f.command().args(["models", "agy", "--service", "nyxid-platform"]).output()?;
+    assert!(listing.status.success(), "{listing:?}");
+    assert_eq!(String::from_utf8(listing.stdout)?, "nyxid/gemini-4-hydrogen\n");
+    assert!(String::from_utf8(listing.stderr)?.contains("billed separately"));
+    for model in ["gemini-4-hydrogen", "nyxid/unlisted", "nyxid/no-tools"] {
+        let out = f.command().args([
+            "configure", "agy", "--service", "nyxid-platform", "--model", model, "--yes",
+        ]).output()?;
+        assert!(!out.status.success());
+    }
+    assert!(!f.call(&["status"])?.contains("nyxid-platform"));
+    f.call(&["configure", "agy", "--service", "nyxid-platform", "--model", "nyxid/gemini-4-hydrogen"])?;
+    f.call(&["configure", "agy", "--service", "work", "--model", "own", "--yes"])?;
+    let history: Value = serde_json::from_str(&f.call(&["history", "agy", "--json"])?)?;
+    let saved = &history[0]["selection"];
+    assert_eq!(saved["id"], "nyxid-platform");
+    assert_eq!(saved["pin_instance"], false);
+    assert_eq!(saved["endpoint"], format!("{}/api/v1/llm/gateway/v1/chat/completions", f.base));
+    assert_eq!(saved["model"], "nyxid/gemini-4-hydrogen");
+    Ok(())
+}
+
+#[test]
+fn platform_rejects_repeated_catalog_cursors_and_empty_lists_cannot_be_bypassed() -> Result<()> {
+    for next in [json!("repeat"), Value::Null] {
+        let repeats = !next.is_null();
+        let f = Fixture::with_catalog(json!([]), move |_| {
+            (200, json!({"models":[],"next_after":next}))
+        })?;
+        let out = f.command().args(["models", "agy", "--service", "nyxid-platform"]).output()?;
+        assert_eq!(out.status.success(), !repeats);
+        assert!(out.stdout.is_empty());
+        let hint = String::from_utf8(out.stderr)?;
+        assert!(hint.contains(if repeats { "cursor" } else { "No eligible" }), "{hint}");
+        assert!(!hint.contains("--model"));
+    }
+    Ok(())
+}
+
+#[test]
+fn keyboard_explicitly_selects_the_separately_billed_platform() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let f = Fixture::with_catalog(google_keys(), move |url| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        catalog_page(url)
+    })?;
+    let mut p = Pty::start(f.command())?;
+    p.expect("NyxID")?;
+    p.send(b"jjj\rj\r")?;
+    p.expect("nyxid-platform")?;
+    p.send(b"jj")?;
+    p.expect("billed separately")?;
+    p.send(b"\r")?;
+    p.expect("hydrogen")?;
+    p.send(b"\r")?;
+    p.expect("Applied model")?;
+    p.send(b"q")?;
+    assert!(p.child.wait()?.success());
+    assert!(f.call(&["status"])?.contains("nyxid/gemini-4-hydrogen"));
+    assert_eq!(calls.load(Ordering::Relaxed), 2, "one GET per catalog page");
     Ok(())
 }
 

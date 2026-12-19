@@ -25,7 +25,7 @@ use tiny_http::{Method, Request, Response, Server, StatusCode};
 use url::{Url, form_urlencoded};
 
 use crate::{
-    nyx::{Nyx, http_agent, validate_endpoint},
+    nyx::{Nyx, PLATFORM_ID, http_agent, platform_endpoint, validate_endpoint},
     state::{Selection, Store, Tool},
     tools::isolated,
 };
@@ -99,7 +99,12 @@ pub fn run(store: &Store, tool: Tool, args: &[String], displayed: Option<&str>) 
                     .arg("--model")
                     .arg(&selected.model);
             } else {
-                agy_options(&mut cmd, &selected.model, local);
+                let model = if selected.id == PLATFORM_ID {
+                    selected.model.strip_prefix("nyxid/").context("Invalid platform model")?
+                } else {
+                    &selected.model
+                };
+                agy_options(&mut cmd, model, local);
             }
             Some(relay)
         }
@@ -246,6 +251,7 @@ fn foreground(command: &mut Command) -> Result<i32> {
 
 #[derive(Serialize, Deserialize)]
 struct Upstream {
+    platform_model: Option<String>,
     instance: Option<String>,
     tool: String,
     base: String,
@@ -286,6 +292,8 @@ impl Relay {
         };
         let input = relay.process.stdin.as_mut().context("Could not initialize the relay")?;
         let config = Upstream {
+            platform_model: (tool == Tool::Agy && selected.id == PLATFORM_ID)
+                .then(|| selected.model.clone()),
             instance: selected.pin_instance.then(|| selected.id.clone()),
             tool: tool.name().into(),
             base: selected.base.clone(),
@@ -319,6 +327,13 @@ pub fn serve_relay() -> Result<()> {
         _ => bail!("Unsupported relay protocol"),
     };
     let endpoint = validate_endpoint(&upstream.base, &upstream.endpoint)?;
+    if upstream.platform_model.is_some() {
+        ensure!(
+            upstream.tool == "agy" && endpoint == platform_endpoint(&upstream.base)
+                && upstream.instance.is_none(),
+            "Invalid platform route"
+        );
+    }
     let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
     let address = server.server_addr().to_ip().context("Could not bind a local port")?;
     let key: String = rand::thread_rng()
@@ -327,6 +342,7 @@ pub fn serve_relay() -> Result<()> {
         .map(char::from)
         .collect();
     let config = Arc::new(Routing {
+        platform_model: upstream.platform_model,
         instance: upstream.instance,
         agent: http_agent()?
             .timeout_connect(Duration::from_secs(20))
@@ -358,6 +374,7 @@ pub fn serve_relay() -> Result<()> {
 }
 
 struct Routing {
+    platform_model: Option<String>,
     instance: Option<String>,
     agent: ureq::Agent,
     endpoint: Url,
@@ -409,6 +426,19 @@ impl Routing {
         {
             return Err(404);
         }
+        if let Some(model) = &self.platform_model {
+            let Some((requested, op)) = suffix.split_once(':') else {
+                return Err(404);
+            };
+            if request.method() != &Method::Post
+                || !matches!(op, "streamGenerateContent" | "generateContent")
+                || requested.strip_prefix("models/") != model.strip_prefix("nyxid/")
+                || !model.starts_with("nyxid/")
+            {
+                return Err(404);
+            }
+            return Ok(self.endpoint.clone());
+        }
         let mut target = self.endpoint.clone();
         target.set_path(&format!(
             "{}/{}",
@@ -444,6 +474,12 @@ impl Routing {
             .any(|h| h.field.equiv("Transfer-Encoding"))
         {
             let _ = request.respond(Response::empty(411));
+            return;
+        }
+        if let Some(model) = &self.platform_model {
+            let send = self.agent.post(target.as_str())
+                .set("Authorization", &format!("Bearer {}", self.token));
+            crate::platform::forward(request, send, model);
             return;
         }
         let mut send = self
@@ -575,6 +611,7 @@ mod tests {
 
     fn routing(base: &str, prefix: &'static str) -> Routing {
         Routing {
+            platform_model: None,
             instance: None,
             agent: http_agent().unwrap().build(),
             endpoint: Url::parse(base).unwrap(),
@@ -582,6 +619,24 @@ mod tests {
             key: "session-key".into(),
             token: "upstream-key".into(),
         }
+    }
+
+    #[test]
+    fn platform_model_is_bound_to_the_selected_gateway() {
+        let url = "https://nyx.example/api/v1/llm/gateway/v1/chat/completions";
+        let mut route = routing(url, "/v1beta/");
+        route.platform_model = Some("nyxid/gemini-test".into());
+        let request = |model: &str| {
+            let path = format!("/v1beta/models/{model}:streamGenerateContent?key=session-key&_nyxid_via=other&alt=sse");
+            Request::from(TestRequest::new().with_method(Method::Post).with_path(&path))
+        };
+        assert_eq!(route.destination(&request("gemini-test")).unwrap().as_str(), url);
+        assert_eq!(route.destination(&request("gemini-other")), Err(404));
+        assert_eq!(route.destination(&request("../models/gemini-test")), Err(404));
+        let unauthorized = Request::from(TestRequest::new()
+            .with_method(Method::Post)
+            .with_path("/v1beta/models/gemini-test:generateContent"));
+        assert_eq!(route.destination(&unauthorized), Err(403));
     }
 
     #[test]
@@ -639,6 +694,52 @@ mod tests {
         let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
         let url = format!("http://{}", server.server_addr());
         Ok((server, url))
+    }
+
+    #[test]
+    fn platform_relay_uses_only_the_gateway_credential_and_protects_errors() -> Result<()> {
+        let (upstream, url) = local_server()?;
+        let (relay, endpoint) = local_server()?;
+        let mut route = routing(&platform_endpoint(&url), "/v1beta/");
+        route.platform_model = Some("nyxid/example".into());
+        let proxy = thread::spawn(move || -> Result<()> {
+            for _ in 0..2 {
+                route.forward(relay.recv_timeout(Duration::from_secs(5))?.context("relay timeout")?);
+            }
+            Ok(())
+        });
+        let server = thread::spawn(move || -> Result<()> {
+            for status in [200, 403] {
+                let mut call = upstream.recv_timeout(Duration::from_secs(5))?.context("upstream timeout")?;
+                assert_eq!(call.url(), "/api/v1/llm/gateway/v1/chat/completions");
+                assert!(call.headers().iter().any(|h| h.field.equiv("Authorization") && h.value == "Bearer upstream-key"));
+                assert!(!call.headers().iter().any(|h| h.field.equiv("x-goog-api-key") || h.field.equiv("Cookie")));
+                let input: serde_json::Value = serde_json::from_reader(call.as_reader())?;
+                assert_eq!(input["model"],"nyxid/example");
+                assert_eq!(input["messages"][0]["content"],"hi");
+                let output = if status == 200 {
+                    json!({"model":"nyxid/example","choices":[{"finish_reason":"stop","message":{"content":"answer"}}]})
+                } else {
+                    json!({"error":"private-upstream-details"})
+                };
+                call.respond(Response::from_string(output.to_string()).with_status_code(status))?;
+            }
+            Ok(())
+        });
+        let post = || ureq::post(&format!("{endpoint}/v1beta/models/example:streamGenerateContent?alt=sse"))
+            .set("Cookie","private")
+            .set("x-goog-api-key","session-key")
+            .send_json(json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}));
+        let reply = post()?;
+        assert_eq!(reply.content_type(), "text/event-stream");
+        let event = reply.into_string()?;
+        let body: serde_json::Value = serde_json::from_str(event.strip_prefix("data: ").unwrap())?;
+        assert_eq!(body["candidates"][0]["content"]["parts"][0]["text"], "answer");
+        let Err(ureq::Error::Status(403, denied)) = post() else { bail!("expected refusal") };
+        assert!(!denied.into_string()?.contains("private-upstream-details"));
+        proxy.join().unwrap()?;
+        server.join().unwrap()?;
+        Ok(())
     }
 
     #[test]

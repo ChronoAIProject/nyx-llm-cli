@@ -32,6 +32,21 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 设备码过期或授权被拒后，回到 **Sign in** 重新申请。遇到临时网络错误，选 **Continue sign-in** 继续同一个请求。
 
+### Antigravity 使用 NyxID 平台额度
+
+在 **Google Antigravity → Set connection and model** 选择 **NyxID Platform**，再选择账号可用的模型。平台按 NyxID 价格单独计费。已有的个人 Google 连接继续使用它自己的密钥。连接失效时，程序会显示错误，只有你主动切换才会改变计费来源。
+
+```sh
+nyx-llm services agy
+nyx-llm models agy --service nyxid-platform
+nyx-llm configure agy --service nyxid-platform --model nyxid/gemini-4-hydrogen
+nyx-llm run agy
+```
+
+请使用列表中的完整 `nyxid/...` 名称。可用型号、价格与权限取决于当前账号和部署。用 `nyxid models list` 可查看官方 CLI 当前账号的报价，应用的 Agent Key 还须有相应调用权限。
+
+平台模式通过本机中继把 Gemini 文本和函数工具对话转成 NyxID Chat 请求。每轮等平台返回完整结果再交给客户端。暂不支持文件、图片或供应商托管工具。需要原生 Gemini 接口时，选个人 Google 连接。
+
 ## 数据与工作目录
 
 启动器使用两个 Docker 卷。**nyx-llm-home** 保存容器用户的工具、配置、登录状态和模型选择，**nyx-llm-work** 提供客户端的持久工作目录。可在这个工作目录克隆项目。启动器不挂载宿主 HOME、Docker socket 或现役 CLI 目录。

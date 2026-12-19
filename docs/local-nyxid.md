@@ -17,24 +17,24 @@ sh scripts/docker-nyxid.sh --codex
 ## 数据流与边界
 
 ```text
-host config.toml (--codex) --> stdin --> provision -- HTTP --> NyxID 0.80.1
-                                           |                   |        |
-                                scoped Agent Key               |        +--> MongoDB 8 replica
-                                           |                   |               (internal, tmpfs)
-                                           v                   v
-                                   nyx-llm + Codex ---> 127.0.0.1:3001 ---> HTTPS provider
+host config.toml (--codex) --> stdin --> provision -----> NyxID 0.80.1 --> MongoDB 8 replica
+                                              ^               |
+                           device code        |               | scoped Agent Key
+nyx-llm login --no-wait ----------------------+               v
+                                              nyx-llm resume + Codex --> NyxID --> HTTPS provider
 ```
 
 - [Compose](../compose.nyxid.yml) 固定服务端和数据库的多架构摘要。客户端镜像从本仓 Dockerfile 构建，预装 NyxID、Codex、Claude Code 和 Antigravity。客户端使用本仓的官方安装入口，冷构建时版本会随供应商更新。模型实测只用 Codex。其他厂商的协议验收见 [联网入口](../scripts/docker-live-test.sh)。
 - 客户端共享服务端的网络命名空间，保留 CLI 的回环 HTTP 限制。数据库运行单节点副本集，支持初始化事务。MongoDB 未设密码，使用项目专用内部网络。没有映射宿主端口，也没有挂载宿主 HOME 或 Docker socket。浏览器登录和生产部署不在本环境范围。
 - [启动脚本](../scripts/docker-nyxid.sh) 在镜像构建完成后才把 `$CODEX_HOME/config.toml`（缺省 `~/.codex/config.toml`）通过标准输入交给容器。[初始化程序](../examples/nyxid.rs) 只将所选上游的连接信息发给本地 NyxID。凭据和敏感请求头由服务端加密保存。全新数据库只有一个写入进程，可直接启用新版加密格式。不要把开发设置用于已有数据库。
-- 每次创建管理员和一次性邀请码，再用普通用户配置连接。只授权一个连接的代理访问。临时 Agent Key 位于客户端 tmpfs。模型客户端使用独立的 HOME，运行目录不含宿主项目。Docker 管理员能访问运行中的容器，应视为受信任方。
+- 每次创建管理员和一次性邀请码，再用普通用户配置连接。应用先通过官方 CLI 取得设备码，临时普通用户通过本机 NyxID 的批准接口选择只授权一个连接的 Agent Key。应用运行 `resume` 领取凭据，临时文件位于客户端 tmpfs。模型客户端使用独立的 HOME，运行目录不含宿主项目。Docker 管理员能访问运行中的容器，应视为受信任方。
 
 ## 成功与故障
 
 | 检查 | 判定 |
 | --- | --- |
 | 配置与授权 | 仅一条可用的 Responses 连接，非法凭据返回 401，正确凭据能继续读取 |
+| 设备登录与注销 | 两次登录输出一致，批准后恢复原请求并读取连接。注销须报告撤销成功，再次访问提示先登录 |
 | 正常负载 | 4 个线程各发起 20 次 GET /api/v1/keys，每次请求前等 500 ms。验证响应内容，报告错误数、最近秩 p50、p95、最大值和含间隔的吞吐量。请求时延排除间隔，单位为毫秒 |
 | 突发负载 | 连续 40 次请求，仅允许 200 或 429，应观察到限流。1 秒后重新验证授权和响应 |
 | CLI | 发现指定实例、设置模型、切换、核对历史并恢复原模型 |

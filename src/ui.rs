@@ -453,9 +453,15 @@ fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     Ok(page)
 }
 
-fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> {
+fn models_page(store: &Store, tool: Tool, mut service: Rc<Service>) -> Result<Page> {
     let nyx = Nyx::new(store)?;
-    let (models, intro) = match nyx.models(&service) {
+    let platform = service.id == nyx::PLATFORM_ID;
+    // Keep the loaded catalog on this page only. Reopening the connection refreshes it.
+    let (models, intro) = match nyx.models(Rc::make_mut(&mut service)) {
+        Ok(models) if platform && models.is_empty() => (
+            models,
+            "No eligible NyxID platform models. Check account access or choose another connection.".into(),
+        ),
         Ok(models) if models.is_empty() => (
             models,
             "This connection has no model list. Enter the model ID from your provider.".into(),
@@ -468,7 +474,7 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
                 visible(&service.id)
             ),
         ),
-        Err(error) if error.is::<nyx::SignInRejected>() => return Err(error),
+        Err(error) if platform || error.is::<nyx::SignInRejected>() => return Err(error),
         Err(error) => (
             Vec::new(),
             format!(
@@ -485,11 +491,15 @@ fn models_page(store: &Store, tool: Tool, service: Rc<Service>) -> Result<Page> 
             Action::Select(tool, service.clone(), model),
         );
     }
-    page.item(
-        "Enter model ID",
-        "Enter the full model ID from your provider.",
-        Action::Manual(tool, service),
-    );
+    if platform {
+        page.item("Back", "Choose another connection.", Action::Back);
+    } else {
+        page.item(
+            "Enter model ID",
+            "Enter the full model ID from your provider.",
+            Action::Manual(tool, service),
+        );
+    }
     Ok(page)
 }
 

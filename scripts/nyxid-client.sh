@@ -2,10 +2,12 @@
 set -eu
 umask 077
 mkdir -p "$HOME"
+nyx-llm login --no-wait > /tmp/sign-in
+nyx-llm login --no-wait > /tmp/continued
+cmp /tmp/sign-in /tmp/continued
 provision "$@"
 unset NYXID_ADMIN_SETUP_SECRET
-NYXID_TOKEN=$(cat /tmp/agent-key)
-export NYXID_TOKEN
+nyx-llm resume
 id=$(cat /tmp/connection)
 model=$(cat /tmp/model)
 nyx-llm services codex > /tmp/services
@@ -30,3 +32,11 @@ if [ "${1-}" = --codex ]; then
     test "$(cat /tmp/answer)" = NYX_LOCAL_OK
     echo "Codex reply verified, n=1 elapsed=$(($(date +%s%3N) - start))ms"
 fi
+nyx-llm logout --yes > /tmp/logout
+grep -Fqx "Signed out of NyxID for this app." /tmp/logout
+if nyx-llm services codex >/tmp/after-logout 2>/tmp/logout-error; then
+    echo 'Connection remained available after sign-out' >&2
+    exit 1
+fi
+grep -Fq "Sign in to NyxID with this app first" /tmp/logout-error
+echo 'Device sign-in, resume and sign-out passed'

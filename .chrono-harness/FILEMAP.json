@@ -587,6 +587,18 @@
       ]
     },
     {
+      "path": "src/platform.rs",
+      "owner": "launcher",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:offline-tests"
+        }
+      ]
+    },
+    {
       "path": "src/profiles.rs",
       "owner": "launcher",
       "surface": "product",

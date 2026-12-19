@@ -30,6 +30,11 @@ impl std::error::Error for SignInRejected {}
 const DEFAULT_BASE: &str = "https://nyx-api.chrono-ai.fun";
 const PROFILE: &str = "nyx-llm";
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
+pub const PLATFORM_ID: &str = "nyxid-platform";
+
+pub fn platform_endpoint(base: &str) -> String {
+    format!("{base}/api/v1/llm/gateway/v1/chat/completions")
+}
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Upstream {
@@ -72,6 +77,25 @@ pub struct Service {
     pub endpoint: String,
     model_list: bool,
     pin_instance: bool,
+    platform_catalog: Option<Vec<String>>,
+}
+
+impl Service {
+    fn platform(base: &str) -> Self {
+        Self {
+            id: PLATFORM_ID.into(),
+            name: "NyxID Platform (billed separately)".into(),
+            endpoint: platform_endpoint(base),
+            model_list: true,
+            pin_instance: false,
+            platform_catalog: None,
+        }
+    }
+}
+
+enum ModelRequest<'a> {
+    Provider(&'a Service),
+    Platform(Option<&'a str>),
 }
 
 pub struct Nyx {
@@ -404,7 +428,7 @@ impl Nyx {
     fn request(
         &self,
         endpoint: &str,
-        service: Option<&Service>,
+        models: Option<ModelRequest<'_>>,
         payload: Option<Value>,
     ) -> Result<Value> {
         let url = validate_endpoint(&self.base, endpoint)?;
@@ -413,8 +437,9 @@ impl Nyx {
             .request(if payload.is_some() { "POST" } else { "GET" }, &url)
             .set("Accept", "application/json")
             .set("Authorization", &format!("Bearer {}", self.token()?));
-        let request = match service {
-            Some(s) if s.pin_instance => request.query("_nyxid_via", &s.id),
+        let request = match models {
+            Some(ModelRequest::Provider(s)) if s.pin_instance => request.query("_nyxid_via", &s.id),
+            Some(ModelRequest::Platform(Some(after))) => request.query("after", after),
             _ => request,
         };
         let response = match payload {
@@ -423,7 +448,7 @@ impl Nyx {
         }
         .map_err(|error| match error {
             // A proxied 401/403 can come from the provider even with a valid NyxID session.
-            ureq::Error::Status(code @ (401 | 403), _) if service.is_some() => {
+            ureq::Error::Status(code @ (401 | 403), _) if matches!(models, Some(ModelRequest::Provider(_))) => {
                 anyhow::anyhow!("Model list denied (HTTP {code}). Check the provider key, its group and the Agent Key's access to this connection")
             }
             ureq::Error::Status(401, _) => {
@@ -464,10 +489,18 @@ impl Nyx {
     }
 
     pub fn services(&self, tool: Tool, all: bool) -> Result<Vec<Service>> {
-        self.connections(tool, all, None)
+        let mut services = self.connections(tool, all, None)?;
+        if tool == Tool::Agy {
+            services.push(Service::platform(&self.base));
+        }
+        Ok(services)
     }
 
     pub fn service(&self, tool: Tool, id: &str) -> Result<Service> {
+        if id == PLATFORM_ID {
+            ensure!(tool == Tool::Agy, "NyxID Platform is only available for agy");
+            return Ok(Service::platform(&self.base));
+        }
         self.connections(tool, true, Some(id))?
             .into_iter()
             .next()
@@ -480,13 +513,18 @@ impl Nyx {
         parse_services(&self.base, tool, &body, all, id)
     }
 
-    pub fn models(&self, service: &Service) -> Result<Vec<String>> {
+    pub fn models(&self, service: &mut Service) -> Result<Vec<String>> {
+        if service.id == PLATFORM_ID {
+            let models = self.platform_models()?;
+            service.platform_catalog = Some(models.clone());
+            return Ok(models);
+        }
         if !service.model_list {
             return Ok(Vec::new());
         }
         let body = self.request(
             &format!("{}/models", service.endpoint),
-            Some(service),
+            Some(ModelRequest::Provider(service)),
             None,
         )?;
         let rows = body["data"]
@@ -511,12 +549,52 @@ impl Nyx {
         Ok(models)
     }
 
+    fn platform_models(&self) -> Result<Vec<String>> {
+        const MAX_PAGES: usize = 20;
+        let endpoint = format!("{}/api/v1/llm/models", self.base);
+        let mut models = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursors = HashSet::new();
+        let mut after = None;
+        for _ in 0..MAX_PAGES {
+            let page = self.request(&endpoint, Some(ModelRequest::Platform(after.as_deref())), None)?;
+            let rows = page["models"].as_array().context("Invalid NyxID platform model list")?;
+            for id in rows.iter().filter_map(platform_model_id) {
+                if seen.insert(id.to_owned()) {
+                    models.push(id.to_owned());
+                }
+            }
+            if page["next_after"].is_null() {
+                return Ok(models);
+            }
+            let cursor = field(&page, "next_after")?;
+            ensure!(cursors.insert(cursor.to_owned()), "Repeated NyxID platform model cursor");
+            after = Some(cursor.to_owned());
+        }
+        bail!("NyxID platform model list exceeds {MAX_PAGES} pages")
+    }
+
     pub fn selection(&self, s: &Service, model: &str) -> Result<Selection> {
         let model = model.trim();
         ensure!(
             !model.is_empty() && !model.chars().any(char::is_control),
             "Enter a valid model ID"
         );
+        if s.id == PLATFORM_ID {
+            ensure!(s.endpoint == platform_endpoint(&self.base), "Reopen the platform model list for this deployment");
+            let fresh;
+            let catalog = match &s.platform_catalog {
+                Some(models) => models,
+                None => {
+                    fresh = self.platform_models()?;
+                    &fresh
+                }
+            };
+            ensure!(
+                catalog.iter().any(|id| id == model),
+                "Choose a listed NyxID platform model with nyx-llm models agy --service {PLATFORM_ID}"
+            );
+        }
         Ok(Selection {
             id: s.id.clone(),
             pin_instance: s.pin_instance,
@@ -526,6 +604,24 @@ impl Nyx {
             model: model.into(),
         })
     }
+}
+
+fn platform_model_id(row: &Value) -> Option<&str> {
+    let id = row["id"].as_str()?;
+    let name = id.strip_prefix("nyxid/")?;
+    let capabilities = &row["capabilities"];
+    let supports = |field: &str, value: &str| {
+        capabilities[field].as_array().is_some_and(|items| items.iter().any(|item| item == value))
+    };
+    (!name.is_empty()
+        && !name.contains(['/', '?', '#'])
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+        && row["availability"] == "request_dependent"
+        && capabilities["tools"] == true
+        && supports("protocols", "openai_chat")
+        && supports("input_modalities", "text")
+        && supports("output_modalities", "text"))
+    .then_some(id)
 }
 
 fn field<'a>(obj: &'a Value, key: &str) -> Result<&'a str> {
@@ -603,7 +699,8 @@ fn parse_services(
         .context("The NyxID response is missing the connection list")?;
     let mut services = Vec::new();
     for row in rows.iter().filter(|row| {
-        usable(row)
+        row["id"] != PLATFORM_ID
+            && usable(row)
             && (row["service_type"].is_null() || row["service_type"] == "http")
             && id.is_none_or(|id| row["id"] == id)
     }) {
@@ -661,6 +758,7 @@ fn parse_services(
             endpoint,
             pin_instance: slug.is_some(),
             model_list: inference["model_list"] == true || t == Tool::Agy,
+            platform_catalog: None,
         });
     }
     Ok(services)
@@ -784,6 +882,7 @@ mod tests {
             endpoint: format!("{}/api/v1/proxy/work", nyx.base),
             model_list: true,
             pin_instance: false,
+            platform_catalog: None,
         };
         for (code, pin) in [(401, false), (403, true)] {
             service.pin_instance = pin;
@@ -794,7 +893,7 @@ mod tests {
                     let body = r#"{"error":{"message":"private-provider-data"}}"#;
                     req.respond(tiny_http::Response::from_string(body).with_status_code(code)).unwrap();
                 });
-                Ok(nyx.models(&service).unwrap_err())
+                Ok(nyx.models(&mut service).unwrap_err())
             })?;
             assert!(!error.is::<SignInRejected>(), "{error}");
             let message = format!("{error:#}");
