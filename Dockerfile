@@ -38,4 +38,18 @@ COPY tests/live.sh /opt/checks/live.sh
 COPY --from=checks /checks/identity_journey /checks/vendor_journey /opt/checks/
 CMD ["timeout","20m","sh","/opt/checks/live.sh"]
 
+FROM base AS clients
+ENV PATH="/home/tester/.local/bin:${PATH}" NYX_LLM_NO_UPDATE=1
+RUN nyx-llm install nyxid && nyx-llm install codex
+RUN nyx-llm install claude && nyx-llm install agy
+
+FROM build AS provision
+COPY examples/nyxid.rs examples/
+RUN cargo test --release --locked --example nyxid && cargo build --release --locked --example nyxid
+
+FROM clients AS local
+COPY --from=provision /src/target/release/examples/nyxid /usr/local/bin/provision
+COPY scripts/nyxid-client.sh /opt/nyxid-client.sh
+ENTRYPOINT ["timeout", "5m", "sh", "/opt/nyxid-client.sh"]
+
 FROM runtime

@@ -1,0 +1,71 @@
+services:
+  mongo:
+    image: mongo:8.0@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+    command: ["mongod", "--replSet", "nyx", "--bind_ip_all"]
+    networks: [database]
+    ulimits:
+      nofile: 64000
+    tmpfs: [/data/db, /data/configdb]
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          const state = db.hello()
+          if (!state.setName && !state.isWritablePrimary) {
+            rs.initiate({_id:"nyx",members:[{_id:0,host:"mongo:27017"}]})
+          }
+          quit(db.hello().isWritablePrimary ? 0 : 1)
+      interval: 5s
+      timeout: 10s
+      retries: 12
+
+  nyxid:
+    image: ghcr.io/chronoaiproject/nyxid/backend:0.80.1@sha256:9dcea16fecf55ac2c5749b86e1a7f23b473401adbb4d70d68c690875447e5ab1
+    networks: [database, default]
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: development
+      BASE_URL: http://127.0.0.1:3001
+      FRONTEND_URL: http://127.0.0.1:3000
+      DATABASE_URL: mongodb://mongo:27017/nyxid?replicaSet=nyx
+      NYXID_ADMIN_SETUP_SECRET: ${NYXID_ADMIN_SETUP_SECRET:?}
+      EMAIL_AUTH_ENABLED: "true"
+      AUTO_VERIFY_EMAIL: "true"
+      # Only one writer, always on a fresh tmpfs database.
+      CONTEXTUAL_RECORD_WRITES: "true"
+      CONTEXTUAL_RECORD_WRITERS_DRAINED: "true"
+      RUST_LOG: warn
+    entrypoint: ["/bin/sh", "-ec", 'export ENCRYPTION_KEY=$$(openssl rand -hex 32) && exec nyxid-server']
+    tmpfs: ["/app/keys:uid=999,gid=999,mode=0700"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 18
+
+  client:
+    build:
+      context: .
+      target: local
+    network_mode: service:nyxid
+    depends_on:
+      nyxid:
+        condition: service_healthy
+    environment:
+      NYXID_ADMIN_SETUP_SECRET: ${NYXID_ADMIN_SETUP_SECRET:?}
+      NYXID_BASE_URL: http://127.0.0.1:3001
+      HOME: /tmp/home
+      CODEX_HOME: /tmp/home/.codex
+    read_only: true
+    tmpfs: ["/tmp:exec,nosuid,nodev"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  database:
+    internal: true

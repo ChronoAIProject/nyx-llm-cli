@@ -1,0 +1,49 @@
+# 本地 NyxID 验收
+
+维护者可以在一次性环境里验证客户端如何用 NyxID 授权、选模并调用 Responses。需要本地 Docker Engine、Compose v2、Buildx、OpenSSL、可用的本机 Unix socket 和联网下载权限。首次构建会从上游下载安装器和客户端。请在可信的本机和检出中运行。
+
+```sh
+sh scripts/docker-nyxid.sh
+```
+
+默认流程使用虚构的 API 密钥，验证真实服务端、数据库、授权范围、CLI 状态与性能，不调用外部模型。要从当前用户的 Codex 全局设置建立真实连接，运行
+
+```sh
+sh scripts/docker-nyxid.sh --codex
+```
+
+此模式会向配置的供应商发起一次 Codex 会话，可能计费。提示要求只回复 `NYX_LOCAL_OK`。不要用其他账户运行脚本，否则 HOME 可能指向另一个用户。只接受顶层选定的 Responses provider、HTTPS base_url、静态 experimental_bearer_token 和可选 x-openai-actor-authorization。使用 profile、环境密钥或账户登录的设置不在此入口的支持范围。解析失败时不会尝试其他供应商。
+
+## 数据流与边界
+
+```text
+host config.toml (--codex) --> stdin --> provision -- HTTP --> NyxID 0.80.1
+                                           |                   |        |
+                                scoped Agent Key               |        +--> MongoDB 8 replica
+                                           |                   |               (internal, tmpfs)
+                                           v                   v
+                                   nyx-llm + Codex ---> 127.0.0.1:3001 ---> HTTPS provider
+```
+
+- [Compose](../compose.nyxid.yml) 固定服务端和数据库的多架构摘要。客户端镜像从本仓 Dockerfile 构建，预装 NyxID、Codex、Claude Code 和 Antigravity。客户端使用本仓的官方安装入口，冷构建时版本会随供应商更新。模型实测只用 Codex。其他厂商的协议验收见 [联网入口](../scripts/docker-live-test.sh)。
+- 客户端共享服务端的网络命名空间，保留 CLI 的回环 HTTP 限制。数据库运行单节点副本集，支持初始化事务。MongoDB 未设密码，使用项目专用内部网络。没有映射宿主端口，也没有挂载宿主 HOME 或 Docker socket。浏览器登录和生产部署不在本环境范围。
+- [启动脚本](../scripts/docker-nyxid.sh) 在镜像构建完成后才把 `$CODEX_HOME/config.toml`（缺省 `~/.codex/config.toml`）通过标准输入交给容器。[初始化程序](../examples/nyxid.rs) 只将所选上游的连接信息发给本地 NyxID。凭据和敏感请求头由服务端加密保存。全新数据库只有一个写入进程，可直接启用新版加密格式。不要把开发设置用于已有数据库。
+- 每次创建管理员和一次性邀请码，再用普通用户配置连接。只授权一个连接的代理访问。临时 Agent Key 位于客户端 tmpfs。模型客户端使用独立的 HOME，运行目录不含宿主项目。Docker 管理员能访问运行中的容器，应视为受信任方。
+
+## 成功与故障
+
+| 检查 | 判定 |
+| --- | --- |
+| 配置与授权 | 仅一条可用的 Responses 连接，非法凭据返回 401，正确凭据能继续读取 |
+| 正常负载 | 4 个线程各发起 20 次 GET /api/v1/keys，每次请求前等 500 ms。验证响应内容，报告错误数、最近秩 p50、p95、最大值和含间隔的吞吐量。请求时延排除间隔，单位为毫秒 |
+| 突发负载 | 连续 40 次请求，仅允许 200 或 429，应观察到限流。1 秒后重新验证授权和响应 |
+| CLI | 发现指定实例、设置模型、切换、核对历史并恢复原模型 |
+| 真实请求 | 官方 Codex 从启动到退出单独计时。核对退出状态和最终回答，不把单次延迟当作吞吐能力 |
+
+成功退出 0，参数错误退出 2，其他故障非零。健康检查失败时先核对 Docker 资源和镜像。MongoDB 建索引需要足够的文件描述符，Compose 按其建议设置为 64000。遇到 HTTP 409 检查加密写入配置。不要在排障时输出完整配置、响应体或请求头。
+
+正常退出或可捕获的中断会回收本次随机项目的容器、网络、卷及临时客户端镜像。Docker 的公共镜像和构建缓存可复用。强制关机或 SIGKILL 后若有残留，先用 `docker compose ls -a` 确认项目名、归属和使用状态。仅对已确认停止使用的本次项目执行下列清理，将 PROJECT 替换为启动输出里的完整项目名。
+
+```sh
+NYXID_ADMIN_SETUP_SECRET=cleanup-only docker compose --env-file /dev/null -p PROJECT -f compose.nyxid.yml down --volumes --remove-orphans --rmi local
+```
