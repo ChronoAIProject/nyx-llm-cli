@@ -13,3 +13,7 @@
 !packaging/
 !packaging/publish.sh
 !tests/test_publish.py
+!examples/
+!examples/nyxid.rs
+!scripts/
+!scripts/nyxid-client.sh

@@ -75,6 +75,8 @@ nyx-llm profile restore codex personal --yes
 
 ## Docker 开发与验收
 
+运行 `sh scripts/docker-nyxid.sh` 在本机启动一次性 NyxID Server、MongoDB 副本集和预装客户端，验证授权、模型切换、故障恢复与接口时延。增加 `--codex` 会读取当前用户的 Codex 设置，通过本地 NyxID 发起可能计费的模型请求。详见[本地环境、凭据边界与清理](docs/local-nyxid.md)。
+
 ```sh
 docker run --rm -it --mount "type=bind,src=$PWD,dst=/work" -w /work -e CARGO_TARGET_DIR=/tmp/nyx-target rust:1.94-bookworm bash
 sh scripts/docker-test.sh
