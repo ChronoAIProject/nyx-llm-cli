@@ -74,10 +74,10 @@ enum Action {
         #[arg(long, value_enum, default_value = "official")]
         upstream: Upstream,
     },
-    /// List connections compatible with the client protocol
+    /// List recommended connections for the client protocol
     Services {
         tool: Tool,
-        /// Include other connections that can be used with an explicitly selected protocol
+        /// Include other connections. Compatibility is not guaranteed
         #[arg(long)]
         all: bool,
     },
@@ -266,7 +266,11 @@ fn execute(app: App) -> Result<i32> {
                 let s = nyx.settings(t)?;
                 let installations = store.installations(t);
                 println!("{}  {}", t.label(), installations.status());
+                if t == Tool::Nyxid {
+                    println!("  Deployment: {}", nyx.base);
+                }
                 if let Some(current) = s.current {
+                    println!("  Connection: {} ({})", current.selection.name, current.selection.id);
                     println!("  Model: {}", current.selection.model);
                 }
                 if installations.can_update() {
@@ -381,15 +385,39 @@ fn execute(app: App) -> Result<i32> {
             println!("{}", Nyx::new(&store)?.connect(tool, upstream)?)
         }
         Action::Services { tool, all } => {
-            let n = Nyx::new(&store)?;
-            for s in n.services(tool, all)? {
+            let services = Nyx::new(&store)?.services(tool, all)?;
+            let client = tool.name();
+            if services.is_empty() {
+                if all {
+                    eprintln!("No connections found. Add a provider with nyx-llm connect {client}");
+                } else {
+                    eprintln!(
+                        "No recommended connections for {}. Try nyx-llm services {client} --all or add a provider with nyx-llm connect {client}",
+                        tool.label()
+                    );
+                }
+            } else if all {
+                eprintln!(
+                    "This list can include non-model services. Compatibility with {} is not guaranteed.",
+                    tool.label()
+                );
+            }
+            for s in services {
                 println!("{}\t{}\t{}", s.id, s.name, s.endpoint)
             }
         }
         Action::Models { tool, service } => {
             let n = Nyx::new(&store)?;
             let s = n.service(tool, &service)?;
-            for m in n.models(&s)? {
+            let models = n.models(&s)?;
+            if models.is_empty() {
+                eprintln!(
+                    "No models listed. Replace MODEL_ID with an ID from your provider.\nnyx-llm configure {} --service '{}' --model MODEL_ID",
+                    tool.name(),
+                    s.id.replace('\'', "'\\''")
+                );
+            }
+            for m in models {
                 println!("{m}")
             }
         }
@@ -409,17 +437,18 @@ fn execute(app: App) -> Result<i32> {
                 && !confirm(
                     yes || confirmed,
                     &format!(
-                        "Switch {} to {} on {}?",
+                        "Switch {} to {} on {} ({})?",
                         tool.label(),
                         model.escape_debug(),
-                        s.name.escape_debug()
+                        s.name.escape_debug(),
+                        s.id.escape_debug()
                     ),
                 )?
             {
                 return Ok(0);
             }
             store.select(tool, selection)?;
-            println!("Selected {} / {}", s.name, model)
+            println!("Selected {} ({}) / {}", s.name, s.id, model)
         }
         Action::History { tool, json } => {
             let entries = Nyx::new(&store)?.settings(tool)?.history;
@@ -436,16 +465,21 @@ fn execute(app: App) -> Result<i32> {
             snapshot,
             confirmed,
         } => {
-            if !confirm(
-                yes || confirmed,
-                &format!(
-                    "Replace the current {} model selection with this saved selection?",
-                    tool.label()
-                ),
-            )? {
-                return Ok(0);
+            let nyx = Nyx::new(&store)?;
+            if !(yes || confirmed) {
+                let saved = nyx.settings(tool)?.history.into_iter()
+                    .find(|entry| entry.snapshot_id == snapshot)
+                    .context("Configuration snapshot not found in this deployment's history")?
+                    .selection;
+                if !confirm(false, &format!(
+                    "Restore {} to {} on {} ({})?",
+                    tool.label(), saved.model.escape_debug(), saved.name.escape_debug(),
+                    saved.id.escape_debug()
+                ))? {
+                    return Ok(0);
+                }
             }
-            store.restore(tool, &Nyx::new(&store)?.base, &snapshot)?;
+            store.restore(tool, &nyx.base, &snapshot)?;
             println!("Configuration restored")
         }
         Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments, None),

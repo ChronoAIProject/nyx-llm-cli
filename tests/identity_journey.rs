@@ -129,21 +129,18 @@ fn cli(bin: &Path, home: &Path, base: &str, args: &[&str], success: bool) -> Res
         .env("LANG", "C.UTF-8")
         .output()
         .with_context(|| format!("running {args:?}"))?;
-    let result = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     ensure!(
-        !result.contains(SECRET) && !result.contains(DEVICE),
+        [&stdout, &stderr].iter().all(|s| !s.contains(SECRET) && !s.contains(DEVICE)),
         "credential appeared in terminal output"
     );
     ensure!(
         output.status.success() == success,
-        "{args:?} returned {}: {result}",
+        "{args:?} returned {}: {stdout}{stderr}",
         output.status
     );
-    Ok(result)
+    Ok(if success { stdout } else { stderr }.into_owned())
 }
 
 fn journey(bin: &Path, home: &Path, base: &str, prefilled: bool) -> Result<()> {

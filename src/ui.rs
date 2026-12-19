@@ -72,6 +72,12 @@ struct Item {
     action: Action,
 }
 
+impl Item {
+    fn filterable(&self) -> bool {
+        matches!(self.action, Action::Models(..) | Action::Select(..))
+    }
+}
+
 enum Field {
     Model(Tool, Rc<Service>),
     Base,
@@ -83,6 +89,7 @@ struct Page {
     items: Vec<Item>,
     selected: usize,
     input: Option<(Field, String)>,
+    filter: Option<String>,
     qr: Option<String>,
 }
 
@@ -93,6 +100,23 @@ fn visible(text: impl AsRef<str>) -> String {
         .collect()
 }
 
+fn edit(value: &mut String, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Backspace => {
+            value.pop();
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => value.clear(),
+        KeyCode::Char(ch)
+            if !ch.is_control()
+                && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            value.push(ch)
+        }
+        _ => return false,
+    }
+    true
+}
+
 impl Page {
     fn new(title: impl Into<String>, intro: impl Into<String>) -> Self {
         Self {
@@ -101,6 +125,7 @@ impl Page {
             items: vec![],
             selected: 0,
             input: None,
+            filter: None,
             qr: None,
         }
     }
@@ -130,6 +155,26 @@ impl Page {
         page.item("Back", "Return to the authorization options.", Action::Back);
         Ok(page)
     }
+    fn can_filter(&self) -> bool {
+        self.items.first().is_some_and(Item::filterable)
+    }
+    fn visible_items(&self) -> impl Iterator<Item = &Item> {
+        let query = self.filter.as_deref().unwrap_or_default().to_lowercase();
+        self.items.iter().filter(move |item| {
+            query.is_empty()
+                || !item.filterable()
+                || item.title.to_lowercase().contains(&query)
+                || matches!(&item.action, Action::Models(_, service) if service.endpoint.to_lowercase().contains(&query))
+        })
+    }
+    fn paste(&mut self, text: &str) {
+        if let Some((_, value)) = &mut self.input {
+            value.push_str(&visible(text));
+        } else if let Some(query) = &mut self.filter {
+            query.push_str(&visible(text));
+            self.selected = 0;
+        }
+    }
     fn key(&mut self, key: KeyEvent) -> Option<Action> {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             return None;
@@ -138,38 +183,33 @@ impl Page {
             return Some(Action::Quit);
         }
         if key.code == KeyCode::Esc {
+            if self.filter.take().is_some() {
+                self.selected = 0;
+                return None;
+            }
             return Some(Action::Back);
         }
         if let Some((field, value)) = &mut self.input {
-            match key.code {
-                KeyCode::Backspace => {
-                    value.pop();
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    value.clear()
-                }
-                KeyCode::Char(ch)
-                    if !ch.is_control()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    value.push(ch)
-                }
-                KeyCode::Enter => {
-                    let value = value.trim().to_owned();
-                    return Some(match field {
-                        Field::Base => Action::SetBase(value),
-                        Field::Model(tool, service) => {
-                            Action::Select(*tool, service.clone(), value)
-                        }
-                    });
-                }
-                _ => {}
+            if key.code == KeyCode::Enter {
+                let value = value.trim().to_owned();
+                return Some(match field {
+                    Field::Base => Action::SetBase(value),
+                    Field::Model(tool, service) => Action::Select(*tool, service.clone(), value),
+                });
             }
+            edit(value, key);
             return None;
         }
-        let last = self.items.len().saturating_sub(1);
+        if let Some(query) = &mut self.filter {
+            if edit(query, key) {
+                self.selected = 0;
+                return None;
+            }
+        } else if key.code == KeyCode::Char('/') && self.can_filter() {
+            self.filter = Some(String::new());
+            return None;
+        }
+        let last = self.visible_items().count().saturating_sub(1);
         match key.code {
             KeyCode::Char('q') => return Some(Action::Quit),
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
@@ -182,8 +222,8 @@ impl Page {
             KeyCode::End => self.selected = last,
             KeyCode::Enter => {
                 return self
-                    .items
-                    .get(self.selected)
+                    .visible_items()
+                    .nth(self.selected)
                     .map(|item| item.action.clone());
             }
             _ => {}
@@ -303,7 +343,11 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
         if installed && let Some(current) = settings.current {
             page.item(
                 format!("Launch {}", tool.label()),
-                "Launch the client with the current model. Exit the client to return here.",
+                format!(
+                    "Connection instance: {}\nDeployment: {}\nExit the client to return here.",
+                    visible(&current.selection.id),
+                    visible(&nyx.base)
+                ),
                 Action::Launch(tool, current.snapshot_id),
             );
         }
@@ -379,10 +423,11 @@ fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
         return Ok(page);
     }
     let services = nyx.services(tool, all)?;
-    let intro = if services.is_empty() {
-        "No connections found. For a multi-protocol gateway, try other connections. To add a provider, open the provider form in your browser."
-    } else {
-        "Select a connection by name and instance ID, then select or enter a model ID."
+    let intro = match (all, services.is_empty()) {
+        (false, true) => "No recommended connections. Try other connections or add a provider.",
+        (true, true) => "No connections found. Add a provider to get started.",
+        (true, false) => "Compatibility is not guaranteed. Check that the gateway supports this client.",
+        (false, false) => "Select a connection by name and instance ID, then select or enter a model ID.",
     };
     let mut page = Page::new(format!("{} · Select a connection", tool.label()), intro);
     for service in services {
@@ -724,13 +769,17 @@ fn render(frame: &mut Frame, app: &App) {
         } else {
             (middle, None)
         };
-        let items: Vec<_> = page
-            .items
-            .iter()
-            .map(|i| ListItem::new(i.title.as_str()))
-            .collect();
-        let list = List::new(items)
-            .block(box_block("Actions"))
+        let items: Vec<_> = page.visible_items().collect();
+        let title = match &page.filter {
+            Some(query) if !items.first().is_some_and(|item| item.filterable()) => {
+                format!("No matches  /{query}▏")
+            }
+            Some(query) => format!("Filter  /{query}▏"),
+            None if page.can_filter() => "Actions  / filter".into(),
+            None => "Actions".into(),
+        };
+        let list = List::new(items.iter().map(|i| ListItem::new(i.title.as_str())))
+            .block(box_block(&title))
             .highlight_symbol("› ")
             .highlight_style(
                 Style::default()
@@ -741,7 +790,7 @@ fn render(frame: &mut Frame, app: &App) {
         let mut state = ListState::default().with_selected(Some(page.selected));
         frame.render_stateful_widget(list, menu, &mut state);
         if let Some(area) = detail
-            && let Some(item) = page.items.get(page.selected)
+            && let Some(item) = items.get(page.selected)
         {
             frame.render_widget(
                 Paragraph::new(item.help.as_str())
@@ -766,6 +815,8 @@ fn render(frame: &mut Frame, app: &App) {
         "Enter / Esc back     q quit"
     } else if page.input.is_some() {
         "Enter save  Esc back  Ctrl-U clear"
+    } else if page.filter.is_some() {
+        "Esc clear filter  ↑↓ move  Enter select"
     } else if body.width < 45 {
         "↑↓ move  Enter select  Esc back"
     } else {
@@ -1025,9 +1076,10 @@ fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
             (
                 format!("Restore {} model?", tool.label()),
                 format!(
-                    "Future launches will use {} on {}. The current selection will be saved in history.",
+                    "Future launches will use {} on {} ({}). The current selection will be saved in history.",
                     visible(&previous.selection.model),
-                    visible(&previous.selection.name)
+                    visible(&previous.selection.name),
+                    visible(&previous.selection.id)
                 ),
                 "Restore model",
             )
@@ -1044,11 +1096,13 @@ fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
             (
                 format!("Switch {} model?", tool.label()),
                 format!(
-                    "Switch from {} on {} to {} on {} for future launches.",
+                    "Switch from {} on {} ({}) to {} on {} ({}) for future launches.",
                     visible(&current.selection.model),
                     visible(&current.selection.name),
+                    visible(&current.selection.id),
                     visible(model),
-                    visible(&service.name)
+                    visible(&service.name),
+                    visible(&service.id)
                 ),
                 "Switch model",
             )
@@ -1374,9 +1428,7 @@ pub fn run(store: &Store) -> Result<i32> {
         let action = match event::read()? {
             Event::Key(key) => app.current_mut().key(key),
             Event::Paste(text) => {
-                if let Some((_, value)) = &mut app.current_mut().input {
-                    value.push_str(&visible(text));
-                }
+                app.current_mut().paste(&text);
                 None
             }
             _ => None,
