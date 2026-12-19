@@ -20,6 +20,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 const BIN: &str = "/usr/local/bin/nyx-llm";
 const REPLY: &str = "Nyx fixture reply delivered";
+const SHARED_SLUG: &str = "shared";
 
 struct Case {
     tool: &'static str,
@@ -116,17 +117,23 @@ impl Fixture<'_> {
                 .headers()
                 .iter()
                 .any(|h| h.field.equiv("Authorization") && h.value.as_str() == bearer);
-            let path = req.url().split('?').next().unwrap_or("").to_owned();
+            let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
             if req.method() == &Method::Get && path == "/api/v1/keys" && authorized {
-                let row = json!({
-                    "id":"chosen", "name":"Local fixture", "connected":true, "is_active":true,
-                    "status":"active", "credential_binding":"user", "proxy_url":format!("{}{}/{{path}}",self.base,self.proxy),
-                    "catalog_service_slug":if self.case.tool=="agy" {"llm-google-ai"} else {self.case.tool},
-                    "inference":{"wire_protocol":self.case.protocol,"model_list":false}
-                });
-                respond(req, 200, json!({"keys":[row]}));
+                let row = |id: &str| {
+                    json!({
+                        "id":id, "slug":SHARED_SLUG, "name":"Local fixture", "connected":true, "is_active":true,
+                        "status":"active", "credential_binding":"user", "proxy_url":format!("{}{}/{{path}}",self.base,self.proxy),
+                        "catalog_service_slug":if self.case.tool=="agy" {"llm-google-ai"} else {self.case.tool},
+                        "inference":{"wire_protocol":self.case.protocol,"model_list":false}
+                    })
+                };
+                respond(req, 200, json!({"keys":[row("other"), row("chosen")]}));
                 continue;
             }
+            let instance_matches = url::form_urlencoded::parse(query.as_bytes())
+                .filter_map(|(key, value)| (key == "_nyxid_via").then_some(value))
+                .eq(["chosen"]);
+            let path = path.to_owned();
             let mut body = Vec::new();
             let model_matches = if req.method() == &Method::Post
                 && req
@@ -149,12 +156,12 @@ impl Fixture<'_> {
             if observed.len() < 24 {
                 // Never record query strings, headers or request bodies.
                 observed.push(format!(
-                    "{} {} (selected model={model_matches}, NyxID auth={authorized})",
+                    "{} {} (selected model={model_matches}, selected instance={instance_matches}, NyxID auth={authorized})",
                     req.method(),
                     path
                 ));
             }
-            if path == route && model_matches && authorized {
+            if path == route && instance_matches && model_matches && authorized {
                 let response = Response::from_string(reply_stream(self.case))
                     .with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap());
                 if req.respond(response).is_ok() {
@@ -341,7 +348,7 @@ fn official_client_request() -> Result<()> {
     let fixture = Fixture {
         case: &case,
         base: format!("http://{}", server.server_addr()),
-        proxy: format!("/api/v1/proxy/connection-{}", case.tool),
+        proxy: format!("/api/v1/proxy/s/{SHARED_SLUG}"),
         token: rand::thread_rng()
             .sample_iter(&Alphanumeric)
             .take(43)
@@ -401,7 +408,7 @@ fn official_client_request() -> Result<()> {
         }) {
             let routes = observed.join("\n").replace(&fixture.token, "[redacted]");
             bail!(
-                "{} expected POST {}/{} with model {}: {error:#}\nObserved requests:\n{}\nClient output:\n{}",
+                "{} expected POST {}/{} for instance chosen with model {}: {error:#}\nObserved requests:\n{}\nClient output:\n{}",
                 case.tool,
                 fixture.proxy,
                 case.route,
@@ -411,7 +418,7 @@ fn official_client_request() -> Result<()> {
             );
         }
         println!(
-            "{} sent model {} to {}/{} with NyxID authentication, printed the fixture reply and exited successfully",
+            "{} sent model {} to {}/{} for instance chosen with NyxID authentication, printed the fixture reply and exited successfully",
             case.tool, case.model, fixture.proxy, case.route
         );
         Ok(())

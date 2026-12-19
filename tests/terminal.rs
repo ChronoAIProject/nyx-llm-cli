@@ -315,6 +315,75 @@ impl Drop for Pty {
 }
 
 #[test]
+fn deployments_keep_independent_current_models_and_restore_targets() -> Result<()> {
+    let a = Fixture::start()?;
+    let b = Fixture::start()?;
+    let on_b = |args: &[&str]| -> Result<String> {
+        let out = a.command().env("NYXID_BASE_URL", &b.base).args(args).output()?;
+        ensure!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    for model in ["a-first", "a-latest"] {
+        a.call(&["configure", "codex", "--service", "work", "--model", model, "--yes"])?;
+    }
+    let history = a.call(&["history", "codex", "--json"])?;
+    let entries: Vec<Value> = serde_json::from_str(&history)?;
+    let first = entries[0]["snapshot_id"].as_str().unwrap();
+    assert!(!on_b(&["status"])?.contains("a-latest"));
+    assert_eq!(on_b(&["history", "codex", "--json"])?.trim(), "[]");
+    on_b(&["configure", "codex", "--service", "work", "--model", "b-only"])?;
+    let rejected = a.command().env("NYXID_BASE_URL", &b.base)
+        .args(["restore", "codex", first, "--yes"]).output()?;
+    assert!(!rejected.status.success());
+    assert!(a.call(&["status"])?.contains("a-latest"));
+    assert_eq!(a.call(&["history", "codex", "--json"])?, history);
+    a.call(&["restore", "codex", first, "--yes"])?;
+    assert!(a.call(&["status"])?.contains("a-first"));
+    assert!(on_b(&["status"])?.contains("b-only"));
+    assert_eq!(on_b(&["history", "codex", "--json"])?.trim(), "[]");
+    Ok(())
+}
+
+#[test]
+fn saved_profiles_remain_listable_when_the_current_settings_link_is_broken() -> Result<()> {
+    let f = Fixture::start()?;
+    let home = f.home.path();
+    fs::write(home.join("saved.toml"), "model = 'saved'")?;
+    f.call(&["profile", "import", "codex", home.join("saved.toml").to_str().unwrap()])?;
+    fs::create_dir(home.join(".codex"))?;
+    std::os::unix::fs::symlink("missing", home.join(".codex/config.toml"))?;
+    let out = f.command().args(["profile", "list", "codex"]).output()?;
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout)?.trim(), "saved");
+    assert!(String::from_utf8(out.stderr)?.contains("Could not back up"));
+    Ok(())
+}
+
+#[test]
+fn launch_rechecks_the_selection_shown_in_the_terminal() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::start()?;
+    let mock = f.home.path().join("codex");
+    fs::write(&mock, "#!/bin/sh\necho vendor-started\n")?;
+    fs::set_permissions(&mock, fs::Permissions::from_mode(0o700))?;
+    f.call(&["configure", "codex", "--service", "work", "--model", "sample-a"])?;
+    let mut command = f.command();
+    command.env("PATH", f.home.path());
+    let mut tui = Pty::start(command)?;
+    tui.expect("NyxID")?;
+    tui.send(b"\x1b[B\r")?;
+    tui.expect("sample-a")?;
+    f.call(&["configure", "codex", "--service", "work", "--model", "sample-b", "--yes"])?;
+    tui.send(b"\r")?;
+    tui.expect("Selection changed")?;
+    tui.send(b"\r")?;
+    tui.expect("exited with status 0")?;
+    tui.send(b"q")?;
+    assert!(tui.child.wait()?.success());
+    Ok(())
+}
+
+#[test]
 fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
     let f = Fixture::start()?;
     let mut p = Pty::start(f.command())?;
@@ -909,5 +978,44 @@ fn account_status_rejects_a_revoked_key_and_keeps_a_way_to_sign_in() -> Result<(
     tui.expect("\x1b[?1049l")?;
     assert_eq!(tui.child.wait()?.code(), Some(79));
     assert_eq!(fs::read_to_string(handoff.path().join("url"))?, expected);
+    Ok(())
+}
+
+#[test]
+fn keyboard_keeps_retryable_sign_in_and_leaves_a_finished_request() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::start()?;
+    let account = fixture.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
+        .join(format!("{:x}", Sha256::digest(fixture.base.as_bytes())));
+    fs::create_dir_all(&account)?;
+    let pending = account.join("pending.json");
+    let url = "https://nyx.example/device?user_code=NX-1234";
+    let record = serde_json::to_vec(&json!({
+        "request_id": "abcd", "url": url, "code": "NX-1234"
+    }))?;
+    fs::write(&pending, &record)?;
+    let handoff = tempfile::tempdir()?;
+    fs::write(handoff.path().join("tool"), "nyxid")?;
+    fs::write(handoff.path().join("request"), "abcd")?;
+    fs::write(handoff.path().join("url"), url)?;
+    let mut cmd = fixture.command();
+    cmd.env_remove("NYXID_TOKEN")
+        .env("PATH", fixture.home.path())
+        .env("NYX_LLM_BROWSER_DIR", handoff.path())
+        .env("NYX_LLM_BROWSER_RESULT", "opened");
+    let mut tui = Pty::start(cmd)?;
+    tui.expect("NX-1234")?;
+
+    // An unavailable CLI leaves the original request open for another attempt.
+    tui.send(b"\r")?;
+    tui.expect("Install NyxID first")?;
+    assert_eq!(fs::read(&pending)?, record);
+
+    // A denial or expiry clears the request, including in another terminal.
+    fs::remove_file(&pending)?;
+    tui.send(b"\r")?;
+    tui.expect("Install NyxID for this user")?;
+    tui.send(b"q")?;
+    assert!(tui.child.wait()?.success());
     Ok(())
 }

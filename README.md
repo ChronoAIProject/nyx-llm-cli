@@ -27,6 +27,10 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 自托管用户可以在 NyxID 工具页修改部署地址。Docker 内的回环地址指向容器本身。浏览器授权所用的页面地址须能从执行批准的设备访问。
 
+**日常使用**时，工具页的 **Launch** 和 `nyx-llm run` 都通过 NyxID 使用当前部署上次选定的连接和模型。若换到新部署，先选一次模型。切回原部署会找回原来的选择和历史。可以在另一个终端切换模型，正在运行的会话继续使用原选择。若菜单上的选择已过时，启动前会刷新工具页，核对后再按回车。
+
+设备码过期或授权被拒后，回到 **Sign in** 重新申请。遇到临时网络错误，选 **Continue sign-in** 继续同一个请求。
+
 ## 数据与工作目录
 
 启动器使用两个 Docker 卷。**nyx-llm-home** 保存容器用户的工具、配置、登录状态和模型选择，**nyx-llm-work** 提供客户端的持久工作目录。可在这个工作目录克隆项目。启动器不挂载宿主 HOME、Docker socket 或现役 CLI 目录。
@@ -39,6 +43,8 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 - **Apply to global configuration** 先保存当前设置为可恢复的备份，然后替换该客户端的用户配置。之后直接运行厂商命令也会使用新设置。选中备份再应用即可撤回。
 - **Launch once with this profile** 从当前工作目录启动同一个 CLI，为本次运行使用临时 HOME 和所选配置。客户端退出后清理临时目录。该进程可使用从 shell 导出的提供商凭据。
+
+若当前设置文件无法备份，档案菜单和 `profile list` 会提示原因，已保存的档案仍可列出并临时使用。替换全局设置前需要先解决备份错误。
 
 配置档案保存 Codex 的 `config.toml`、Claude Code 或 Antigravity 的 `settings.json`。全局操作遵循 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`AGY_CONFIG_DIR`；未设置时使用厂商默认位置。档案位于 `~/.config/nyx-llm-cli/rust-v1/` 下各工具的目录，设置文件中自带的凭据也可能包含在档案内。厂商独立账户文件及操作系统钥匙串由各客户端管理。NyxID 连接、模型选择和应用登录仍可从工具页管理。
 

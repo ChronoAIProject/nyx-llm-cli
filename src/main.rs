@@ -202,7 +202,9 @@ fn profile(store: &Store, command: Profile, yes: bool) -> Result<i32> {
             println!("Imported profile {name}");
         }
         Profile::List { tool } => {
-            store.snapshot_current(tool)?;
+            if let Err(error) = store.snapshot_current(tool) {
+                eprintln!("Could not back up current settings: {error:#}");
+            }
             for name in store.profiles(tool)? {
                 println!("{name}");
             }
@@ -259,8 +261,9 @@ fn execute(app: App) -> Result<i32> {
             return ui::run(&store);
         }
         Action::Status => {
+            let nyx = Nyx::new(&store)?;
             for t in Tool::ALL {
-                let s = store.settings(t)?;
+                let s = nyx.settings(t)?;
                 let installations = store.installations(t);
                 println!("{}  {}", t.label(), installations.status());
                 if let Some(current) = s.current {
@@ -399,7 +402,7 @@ fn execute(app: App) -> Result<i32> {
             let n = Nyx::new(&store)?;
             let s = n.service(tool, &service)?;
             let selection = n.selection(&s, &model)?;
-            if store
+            if n
                 .settings(tool)?
                 .current
                 .is_some_and(|r| r.selection != selection)
@@ -419,7 +422,7 @@ fn execute(app: App) -> Result<i32> {
             println!("Selected {} / {}", s.name, model)
         }
         Action::History { tool, json } => {
-            let entries = store.settings(tool)?.history;
+            let entries = Nyx::new(&store)?.settings(tool)?.history;
             if json {
                 println!("{}", serde_json::to_string(&entries)?)
             } else {
@@ -442,10 +445,10 @@ fn execute(app: App) -> Result<i32> {
             )? {
                 return Ok(0);
             }
-            store.restore(tool, &snapshot)?;
+            store.restore(tool, &Nyx::new(&store)?.base, &snapshot)?;
             println!("Configuration restored")
         }
-        Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments),
+        Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments, None),
     }
     Ok(0)
 }

@@ -97,6 +97,19 @@ pub struct Settings {
     pub history: Vec<Revision>,
     pub auto_update: bool,
 }
+impl Settings {
+    // The file already stores selections newest first. The first match is
+    // the last model used on this deployment, even after switching servers.
+    pub fn for_deployment(self, base: &str) -> Self {
+        let mut revisions = self.current.into_iter().chain(self.history)
+            .filter(|r| r.selection.base == base);
+        Self {
+            current: revisions.next(),
+            history: revisions.collect(),
+            auto_update: self.auto_update,
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Store(pub PathBuf);
 impl Store {
@@ -115,7 +128,7 @@ impl Store {
     pub fn dir(&self, t: Tool) -> PathBuf {
         self.0.join(t.name())
     }
-    fn lock_file(&self, t: Tool) -> Result<File> {
+    fn lock_file(&self, t: Tool, name: &str) -> Result<File> {
         let dir = self.dir(t);
         mkdir(&dir)?;
         let f = OpenOptions::new()
@@ -124,17 +137,22 @@ impl Store {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(dir.join("operation.lock"))?;
+            .open(dir.join(name))?;
         Ok(f)
     }
     pub fn lock(&self, t: Tool) -> Result<File> {
-        let f = self.lock_file(t)?;
+        let f = self.lock_file(t, "operation.lock")?;
         f.lock()?;
         Ok(f)
     }
     pub fn shared_lock(&self, t: Tool) -> Result<File> {
-        let f = self.lock_file(t)?;
+        let f = self.lock_file(t, "operation.lock")?;
         f.lock_shared()?;
+        Ok(f)
+    }
+    fn settings_lock(&self, t: Tool) -> Result<File> {
+        let f = self.lock_file(t, "settings.lock")?;
+        f.lock()?;
         Ok(f)
     }
     fn settings_path(&self, t: Tool) -> PathBuf {
@@ -143,11 +161,11 @@ impl Store {
     pub fn settings(&self, t: Tool) -> Result<Settings> {
         Ok(read(&self.settings_path(t))?.unwrap_or_default())
     }
-    pub fn save(&self, t: Tool, s: &Settings) -> Result<()> {
+    fn save(&self, t: Tool, s: &Settings) -> Result<()> {
         write(&self.settings_path(t), s)
     }
     pub fn select(&self, t: Tool, value: Selection) -> Result<()> {
-        let _lock = self.lock(t)?;
+        let _lock = self.settings_lock(t)?;
         let mut state = self.settings(t)?;
         if state.current.as_ref().is_some_and(|r| r.selection == value) {
             return Ok(());
@@ -170,14 +188,15 @@ impl Store {
         }
         self.save(t, &state)
     }
-    pub fn restore(&self, t: Tool, id: &str) -> Result<()> {
-        let _lock = self.lock(t)?;
+    pub fn restore(&self, t: Tool, base: &str, id: &str) -> Result<()> {
+        let _lock = self.settings_lock(t)?;
         let mut s = self.settings(t)?;
-        let index = s
-            .history
-            .iter()
-            .position(|r| r.snapshot_id == id)
-            .context("Configuration snapshot not found")?;
+        let index = s.history.iter().enumerate()
+            .filter(|(_, r)| r.selection.base == base)
+            .skip(usize::from(s.current.as_ref().is_none_or(|r| r.selection.base != base)))
+            .find(|(_, r)| r.snapshot_id == id)
+            .map(|(index, _)| index)
+            .context("Configuration snapshot not found in this deployment's history")?;
         let selected = s.history.remove(index);
         if let Some(old) = s.current.replace(selected) {
             s.history.insert(0, old)
@@ -185,7 +204,7 @@ impl Store {
         self.save(t, &s)
     }
     pub fn auto(&self, t: Tool, on: bool) -> Result<()> {
-        let _lock = self.lock(t)?;
+        let _lock = self.settings_lock(t)?;
         let mut s = self.settings(t)?;
         s.auto_update = on;
         self.save(t, &s)
@@ -218,10 +237,45 @@ mod tests {
                 ..first.clone()
             },
         )?;
-        store.restore(t, &id)?;
+        store.restore(t, &first.base, &id)?;
         let s = store.settings(t)?;
         assert_eq!(s.current.unwrap().selection, first);
         assert_eq!(s.history.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn running_client_does_not_block_settings_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store(dir.path().to_path_buf());
+        let t = Tool::Claude;
+        let running = store.shared_lock(t)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || -> Result<()> {
+            let mut value = Selection {
+                pin_instance: true,
+                id: "1".into(),
+                name: "work".into(),
+                base: "https://nyx.example".into(),
+                endpoint: "https://nyx.example/a".into(),
+                model: "first".into(),
+            };
+            store.select(t, value.clone())?;
+            let id = store.settings(t)?.current.unwrap().snapshot_id;
+            value.model = "second".into();
+            store.select(t, value.clone())?;
+            store.auto(t, true)?;
+            store.restore(t, &value.base, &id)?;
+            let state = store.settings(t)?;
+            assert!(state.auto_update);
+            assert_eq!(state.current.unwrap().snapshot_id, id);
+            tx.send(())?;
+            Ok(())
+        });
+        let switched = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(running);
+        worker.join().unwrap()?;
+        switched?;
         Ok(())
     }
 }
