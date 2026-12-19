@@ -1,5 +1,33 @@
 # Rust 终端应用设计与交付路线图
 
+## v0.5.0 从终端安装到项目启动
+
+[路线图 #68](https://github.com/ChronoAIProject/nyx-llm-cli/issues/68) 针对首次安装后仍需手配 PATH、寻找登录页和切换工作目录的开发者。基线 6819cde 的原生程序对 `start` 和 `open codex .` 都返回 2。
+
+```text
+#69  install.sh -> release SHA256SUMS -> native launcher -> user PATH (opt in)
+           |                                      |           | uninstall
+           | open later                           | open now  v
+#70        +----> start <-------------------------+       restore shell
+                    | new or pending -> NyxID URL + QR -> resume
+                    | saved identity <-----------------------+
+                    v
+                 client -> saved selection / connection -> model
+                    |                                      |
+#71  open ----------+--------------------------------------v
+                    project -> existing folder / git clone -> child cwd
+                       | failure                    | success
+                       v                            v
+                 keep caller cwd           isolated client -> exit code
+#72  PTY + mock boundaries -> Docker checks -> dev -> tag -> public installer
+```
+
+安装器负责当前用户的命令入口和 PATH。启动器持有的更新锁不能跨越首次启动的交接。登录使用按部署保存的 NyxID 请求。终端只把同一个公开授权地址交给二维码和浏览器。取消或重试不得重复签发待批准请求。
+
+模型选择沿用原有确认、快照与隔离 HOME。项目目录只属于本次启动，目录浏览和 Git 克隆都保留宿主当前目录。Git 使用用户自己的认证渠道，禁止把 NyxID 令牌交给 Git。已有目标即使为空也不作为克隆目录。失败时保留已有项目和非空结果，用户可检查后换名重试。日常 `open` 读取当前模型，原有 `run` 继续透传厂商参数。
+
+按子 Issue 验收。先在临时 HOME 核对命令冲突、重复安装、撤销和用户后续编辑。再用伪终端核对登录、选模、目录、克隆失败与客户端退出。用同机同一命令记录多次启动墙钟时间，单列网络、平台与发行边界。Linux 验收已组装的发行物，Apple Silicon 交叉构建检查架构和签名，实际 Mac 交互另列证据。
+
 ## 使用者和验收场景
 
 新用户打开一个可执行文件，用方向键和回车完成安装、NyxID 设备授权、连接模型服务、选择模型和启动。用户只在官方页面批准身份或提供自己已有的供应商授权。自动化使用同一二进制的子命令。已有生产环境的用户需要能同时使用原来的 Codex、Claude Code 和 Antigravity。

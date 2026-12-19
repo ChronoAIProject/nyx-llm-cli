@@ -61,7 +61,13 @@ pub fn run_profile(store: &Store, tool: Tool, profile: &str, args: &[String]) ->
     foreground(cmd.args(args)).with_context(|| format!("Could not launch {}", tool.label()))
 }
 
-pub fn run(store: &Store, tool: Tool, args: &[String], displayed: Option<&str>) -> Result<i32> {
+pub fn run(
+    store: &Store,
+    tool: Tool,
+    args: &[String],
+    displayed: Option<&str>,
+    project: Option<&crate::project::Project>,
+) -> Result<i32> {
     tool.catalog()?;
     store.update_due(tool)?;
     let _lock = store.shared_lock(tool)?;
@@ -72,11 +78,21 @@ pub fn run(store: &Store, tool: Tool, args: &[String], displayed: Option<&str>) 
         displayed.is_none_or(|id| current.as_ref().is_some_and(|r| r.snapshot_id == id)),
         "Selection changed. Review the current model before launching."
     );
-    let mut selected = current.context("Select a connection and model first")?.selection;
+    let revision = current.context("Select a connection and model first")?;
+    let mut selected = revision.selection;
     selected.endpoint = validate_endpoint(&nyx.base, &selected.endpoint)?;
     let token = nyx.token()?;
     let home = store.dir(tool).join("runtime-home");
     let mut cmd = isolated(&binary, &home)?;
+    if let Some(project) = project {
+        cmd.current_dir(project.prepare(foreground)?);
+        if project.repository.is_some() {
+            ensure!(
+                Nyx::new(store)?.settings(tool)?.current.is_some_and(|r| r.snapshot_id == revision.snapshot_id),
+                "Selection changed during cloning. Review the model and open the cloned folder."
+            );
+        }
+    }
     let _relay = match tool {
         Tool::Codex => {
             codex_options(&mut cmd, &selected, &token);

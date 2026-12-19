@@ -293,19 +293,23 @@ impl Nyx {
     }
 
     pub fn resume(&self) -> Result<()> {
-        self.resume_with(false)
+        self.resume_with(None)
     }
 
-    pub fn resume_once(&self) -> Result<()> {
-        self.resume_with(true)
+    pub fn resume_once(&self, displayed: &str) -> Result<()> {
+        self.resume_with(Some(displayed))
     }
 
-    fn resume_with(&self, once: bool) -> Result<()> {
+    fn resume_with(&self, displayed: Option<&str>) -> Result<()> {
         let _lock = self.store.lock(Tool::Nyxid)?;
         let pending: Challenge =
             read(&self.pending_path())?.context("No device sign-in is pending. Start a new sign-in")?;
         let mut args = vec!["login", "resume", &pending.request_id, "--output", "json"];
-        if once {
+        if let Some(id) = displayed {
+            ensure!(
+                pending.request_id == id,
+                "The sign-in request changed. Reopen the pending request"
+            );
             args.push("--once");
         }
         let output = self.cli(&args)?;
@@ -777,6 +781,26 @@ mod tests {
             home: root.join("fixture"),
             base: "https://nyx.example".into(),
         })
+    }
+
+    #[test]
+    fn continue_never_resumes_another_terminals_request() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let nyx = fixture(&dir)?;
+        let pending = Challenge {
+            request_id: "replacement".into(),
+            url: "https://nyx.example/login".into(),
+            manual_url: None,
+            code: "B-222".into(),
+        };
+        write(&nyx.pending_path(), &pending)?;
+        let error = nyx.resume_once("original").unwrap_err();
+        assert!(error.to_string().contains("request changed"));
+        assert_eq!(
+            nyx.pending_challenge()?.unwrap().request_id,
+            pending.request_id
+        );
+        Ok(())
     }
 
     #[test]

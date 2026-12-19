@@ -4,21 +4,39 @@
 
 ## 本机安装
 
-支持 Apple Silicon Mac 和使用 glibc 的 64 位 Linux（x86_64、arm64，Debian 12 构建）。安装到当前用户的目录，使用系统终端即可打开 TUI。
+在 Ubuntu（x86_64、arm64）或 Apple Silicon Mac 的终端运行这一行。Linux 程序在 Debian 12 构建，建议使用 Ubuntu 24.04 或更新版本。
 
 ```sh
 curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/download/install.sh | sh
-~/.local/bin/nyx-llm --version
-~/.local/bin/nyx-llm
 ```
 
-当 `~/.local/bin` 已在 PATH 中时，可以直接输入 `nyx-llm`。安装版启动时每天检查一次稳定版更新，可运行 `nyx-llm update` 立即升级，或设置 `NYX_LLM_NO_UPDATE=1` 关闭自动检查。直接下载的独立二进制可加执行权限后运行。macOS 程序使用 ad hoc 签名，构建时在 Linux Docker 中检查 Mach-O 架构、最低系统版本和签名。[版本和校验文件](https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest)
+1. 第一次询问时，输入 `y` 让当前用户在任意目录使用 `nyx-llm`。无需 sudo。若 PATH 缺少 `~/.local/bin`，安装器会为 Bash 或 Zsh 添加一段设置，新终端生效。当前终端可用 `~/.local/bin/nyx-llm start`。直接回车仅安装到私有目录，以后用 `~/.local/share/nyx-llm-cli/native/launcher start` 打开。
+2. 第二次询问时，输入 `y` 立即打开。首次登录会按需安装 NyxID。扫描二维码、点击网址或按 `o` 打开浏览器，在网页批准后回到终端按回车。已登录时直接选客户端。
+3. 用方向键和回车选择 Codex、Claude Code 或 Google Antigravity。按提示安装缺少的客户端，选择连接和模型。下次可选 **Use saved model**。
+4. 在 **Choose a project** 中选择当前目录、浏览其他文件夹，或选 **Clone a Git repository**，输入 HTTPS 或 SSH 地址并确认新文件夹名。请只打开信任的项目。原生版沿用系统 Git 的全局配置、凭据助手和 SSH Agent。请勿把令牌或密码写进地址。克隆要求本机有 Git 和可用的认证，失败后可以检查目标目录并重试。
+
+### 日常使用
+
+```sh
+nyx-llm start
+nyx-llm open codex .
+nyx-llm open codex ~/work/my-app -- --version
+nyx-llm open codex ./new-project --clone git@github.com:owner/repo.git
+```
+
+`open` 使用已选模型，只更改客户端工作目录。克隆目标必须是尚不存在的新目录，父目录须已存在。只输入 `nyx-llm` 可进入完整工具菜单。非交互安装沿用 `~/.local/bin/nyx-llm` 入口，跳过提问、PATH 修改和自动打开。
+
+### 撤销与更新
+
+运行 `~/.local/bin/nyx-llm uninstall` 撤销用户命令和安装器添加的 PATH 配置。重新打开终端即可。用户后来写入的其他内容、项目、登录记录、模型选择、厂商工具和私有启动器都会保留。若手动编辑过受管配置段，请先核对安装器的提示。单独应用的厂商配置可通过下文的备份功能恢复。
+
+安装版启动时每天检查一次稳定版更新，可运行 `nyx-llm update` 立即升级，或设置 `NYX_LLM_NO_UPDATE=1` 关闭自动检查。直接下载的独立二进制可加执行权限后运行。macOS 程序使用 ad hoc 签名，构建时在 Linux Docker 中检查 Mach-O 架构、最低系统版本和签名。[版本和校验文件](https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest)
 
 也可从 Actions 下载 Apple Silicon 的双击启动包，解压后打开 `Nyx LLM.command`。[构建工件](https://github.com/ChronoAIProject/nyx-llm-cli/actions/workflows/nyx-llm-cli.yml?query=branch%3Adev)
 
 ## Docker 与首次登录
 
-**Docker 用户**可以解压本仓源码。在 Mac 上双击源码目录中的 **Nyx LLM.command**，Linux 或 WSL 用户从本目录打开 `./nyx-llm`。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
+**Docker 用户**可以解压本仓源码。运行 `./nyx-llm start` 进入向导，工作目录和 Git 凭据属于容器用户。需要使用宿主机 Git 凭据时请选择原生安装。在 Mac 上双击源码目录中的 **Nyx LLM.command**，或从本目录打开 `./nyx-llm`，即可进入下述完整菜单。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
 
 1. 选择 **NyxID → Sign in**。程序复用已安装的 NyxID CLI，缺少时为当前用户安装。程序打开浏览器。在网页批准登录，若网页提示输入代码，使用终端显示的代码。如果预填页打不开，可选 **Open manual sign-in page** 并输入界面上的代码。也可以在另一台设备上完成，再回到终端继续登录。
 2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。首次使用时可以安装缺少的工具，已有的工具直接选择 **Set connection and model**。
