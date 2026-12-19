@@ -404,7 +404,7 @@ impl Nyx {
     fn request(
         &self,
         endpoint: &str,
-        instance: Option<&str>,
+        service: Option<&Service>,
         payload: Option<Value>,
     ) -> Result<Value> {
         let url = validate_endpoint(&self.base, endpoint)?;
@@ -413,15 +413,19 @@ impl Nyx {
             .request(if payload.is_some() { "POST" } else { "GET" }, &url)
             .set("Accept", "application/json")
             .set("Authorization", &format!("Bearer {}", self.token()?));
-        let request = match instance {
-            Some(id) => request.query("_nyxid_via", id),
-            None => request,
+        let request = match service {
+            Some(s) if s.pin_instance => request.query("_nyxid_via", &s.id),
+            _ => request,
         };
         let response = match payload {
             Some(json) => request.send_json(json),
             None => request.call(),
         }
         .map_err(|error| match error {
+            // A proxied 401/403 can come from the provider even with a valid NyxID session.
+            ureq::Error::Status(code @ (401 | 403), _) if service.is_some() => {
+                anyhow::anyhow!("Model list denied (HTTP {code}). Check the provider key, its group and the Agent Key's access to this connection")
+            }
             ureq::Error::Status(401, _) => {
                 anyhow::Error::new(SignInRejected)
             }
@@ -482,7 +486,7 @@ impl Nyx {
         }
         let body = self.request(
             &format!("{}/models", service.endpoint),
-            service.pin_instance.then_some(service.id.as_str()),
+            Some(service),
             None,
         )?;
         let rows = body["data"]
@@ -759,6 +763,45 @@ mod tests {
         fs::remove_file(&token)?;
         symlink(profile.join("access_token"), &token)?;
         assert!(nyx.managed_token().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_model_list_does_not_invalidate_the_nyxid_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let server = tiny_http::Server::http("127.0.0.1:0").map_err(std::io::Error::other)?;
+        let mut nyx = fixture(&dir)?;
+        nyx.base = format!("http://{}", server.server_addr());
+        let profile = nyx.profile();
+        fs::create_dir_all(&profile)?;
+        fs::write(profile.join("auth_kind"), "agent_key")?;
+        fs::write(profile.join("base_url"), &nyx.base)?;
+        fs::write(profile.join("token"), "fixture-key")?;
+        fs::set_permissions(profile.join("token"), fs::Permissions::from_mode(0o600))?;
+        let mut service = Service {
+            id: "work".into(),
+            name: "Work".into(),
+            endpoint: format!("{}/api/v1/proxy/work", nyx.base),
+            model_list: true,
+            pin_instance: false,
+        };
+        for (code, pin) in [(401, false), (403, true)] {
+            service.pin_instance = pin;
+            let error = std::thread::scope(|scope| -> Result<_> {
+                scope.spawn(|| {
+                    let req = server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+                    assert!(req.url().starts_with("/api/v1/proxy/work/models"));
+                    let body = r#"{"error":{"message":"private-provider-data"}}"#;
+                    req.respond(tiny_http::Response::from_string(body).with_status_code(code)).unwrap();
+                });
+                Ok(nyx.models(&service).unwrap_err())
+            })?;
+            assert!(!error.is::<SignInRejected>(), "{error}");
+            let message = format!("{error:#}");
+            assert!(message.contains(&format!("HTTP {code}")));
+            assert!(message.contains("provider"), "{message}");
+            assert!(!message.contains("private-provider-data"));
+        }
         Ok(())
     }
 

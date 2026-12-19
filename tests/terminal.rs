@@ -22,6 +22,13 @@ struct Fixture {
 }
 impl Fixture {
     fn start() -> Result<Self> {
+        Self::with_keys(json!(["work", "personal"].map(|id| json!({
+            "id":id, "slug":"shared", "name":"My Work", "connected":true,
+            "credential_binding":"user", "endpoint_url":if id=="personal" {"https://gateway.example/"} else {"https://gateway.example/v1"}, "proxy_url":"https://canonical.example/proxy/{path}",
+            "inference":{"wire_protocol":"openai_responses","model_list":true}
+        }))))
+    }
+    fn with_keys(keys: Value) -> Result<Self> {
         let home = tempfile::tempdir()?;
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
         let base = format!("http://{}", server.server_addr());
@@ -55,14 +62,11 @@ impl Fixture {
                                 (400, json!({}))
                             }
                         }
-                        "/api/v1/keys" => (
-                            200,
-                            json!({"keys":(["work", "personal"].map(|id| json!({
-                                "id":id, "slug":"shared", "name":"My Work", "connected":true,
-                                "credential_binding":"user", "endpoint_url":if id=="personal" {"https://gateway.example/"} else {"https://gateway.example/v1"}, "proxy_url":"https://canonical.example/proxy/{path}",
-                                "inference":{"wire_protocol":"openai_responses","model_list":true}
-                            })))}),
-                        ),
+                        "/api/v1/keys" => (200, json!({"keys":keys})),
+                        "/api/v1/proxy/s/shared/models?_nyxid_via=gateway-73" => {
+                            let models: Vec<_> = (0..80).map(|i| format!("team/qjk-{i}")).collect();
+                            (200, json!({"data":models}))
+                        }
                         "/api/v1/proxy/s/shared/v1/models?_nyxid_via=personal" => {
                             (200, json!({"data":[{"id":"personal-model"}]}))
                         }
@@ -167,11 +171,6 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
         f.call(&["models", "codex", "--service", "work"])?
             .contains("sample-b")
     );
-    assert!(f.call(&["services", "claude"])?.is_empty());
-    assert!(
-        f.call(&["services", "claude", "--all"])?
-            .contains("personal")
-    );
     assert_eq!(
         f.call(&["models", "claude", "--service", "personal"])?
             .trim(),
@@ -214,6 +213,56 @@ fn cli_keeps_existing_production_files_and_restores_selection() -> Result<()> {
     for marker in markers {
         assert_eq!(fs::read(f.home.path().join(marker))?, marker.as_bytes());
     }
+    Ok(())
+}
+
+#[test]
+fn cli_guides_empty_recommendations_and_keeps_all_connections_pipeable() -> Result<()> {
+    let f = Fixture::start()?;
+    let empty = f.command().args(["services", "claude"]).output()?;
+    assert!(empty.status.success() && empty.stdout.is_empty());
+    let hint = String::from_utf8(empty.stderr)?;
+    assert!(hint.contains("nyx-llm services claude --all"), "{hint:?}");
+    let all = f.command().args(["services", "claude", "--all"]).output()?;
+    assert!(all.status.success());
+    assert_eq!(
+        String::from_utf8(all.stdout)?,
+        format!(
+            "work\tMy Work\t{0}/api/v1/proxy/s/shared\npersonal\tMy Work\t{0}/api/v1/proxy/s/shared/v1\n",
+            f.base
+        )
+    );
+    assert!(String::from_utf8(all.stderr)?.contains("not guaranteed"));
+    Ok(())
+}
+
+#[test]
+fn cli_suggests_adding_a_provider_when_even_all_is_empty() -> Result<()> {
+    let f = Fixture::with_keys(json!([]))?;
+    let out = f.command().args(["services", "agy", "--all"]).output()?;
+    assert!(out.status.success() && out.stdout.is_empty());
+    let hint = String::from_utf8(out.stderr)?;
+    assert!(hint.contains("nyx-llm connect agy"), "{hint:?}");
+    Ok(())
+}
+
+#[test]
+fn cli_offers_manual_configuration_without_printing_a_fake_model() -> Result<()> {
+    let f = Fixture::with_keys(json!([{
+        "id":"manual", "slug":"shared", "connected":true, "credential_binding":"user"
+    }]))?;
+    let out = f
+        .command()
+        .args(["models", "claude", "--service", "manual"])
+        .output()?;
+    assert!(out.status.success() && out.stdout.is_empty());
+    let hint = String::from_utf8(out.stderr)?;
+    assert!(
+        hint.contains("nyx-llm configure claude --service")
+            && hint.contains("manual")
+            && hint.contains("--model"),
+        "{hint:?}"
+    );
     Ok(())
 }
 
@@ -315,6 +364,23 @@ impl Drop for Pty {
 }
 
 #[test]
+fn switching_same_name_and_model_still_identifies_the_active_instance() -> Result<()> {
+    let f = Fixture::start()?;
+    for id in ["work", "personal"] {
+        f.call(&["configure", "codex", "--service", id, "--model", "shared", "--yes"])?;
+        let status = f.call(&["status"])?;
+        assert!(status.contains(&f.base), "{status}");
+        assert!(status.contains(&format!("My Work ({id})")), "{status}");
+    }
+    let history = f.call(&["history", "codex"])?;
+    let snapshot = history.split('\t').next().unwrap();
+    f.call(&["restore", "codex", snapshot, "--yes"])?;
+    let status = f.call(&["status"])?;
+    assert!(status.contains("My Work (work)") && !status.contains("My Work (personal)"));
+    Ok(())
+}
+
+#[test]
 fn deployments_keep_independent_current_models_and_restore_targets() -> Result<()> {
     let a = Fixture::start()?;
     let b = Fixture::start()?;
@@ -380,6 +446,55 @@ fn launch_rechecks_the_selection_shown_in_the_terminal() -> Result<()> {
     tui.expect("exited with status 0")?;
     tui.send(b"q")?;
     assert!(tui.child.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn keyboard_filters_other_connections_and_models_by_id() -> Result<()> {
+    let keys: Vec<_> = (0..80)
+        .map(|i| json!({
+            "id":format!("gateway-{i}"), "name":"Shared", "slug":"shared", "connected":true,
+            "credential_binding":"user", "inference":{"wire_protocol":"openai_responses","model_list":true}
+        }))
+        .collect();
+    let f = Fixture::with_keys(Value::Array(keys))?;
+    let mut p = Pty::start(f.command())?;
+    p.expect("NyxID")?;
+    p.send(b"jj\rj\r")?;
+    p.expect("No recommended")?;
+    p.send(b"\r")?;
+    p.expect("guaranteed")?;
+    p.send(b"/\x1b[200~GATEWAY-73\x1b[201~\r")?;
+    p.expect("qjk-0")?;
+    p.send(b"\x1b")?;
+    p.expect("gateway-73")?;
+    // The first two matches are 6 and 60. Down must move within the filtered list.
+    p.send(b"\r/team/qjk-6\x1b[B\r")?;
+    p.expect("Applied model")?;
+    p.send(b"q")?;
+    assert!(p.child.wait()?.success());
+    assert!(f.call(&["status"])?.contains("team/qjk-60"));
+    Ok(())
+}
+
+#[test]
+fn keyboard_can_clear_a_filter_or_enter_an_unlisted_model() -> Result<()> {
+    let f = Fixture::start()?;
+    let mut p = Pty::start(f.command())?;
+    p.expect("NyxID")?;
+    p.send(b"j\rj\r\r")?;
+    p.expect("sample-a")?;
+    p.send(b"/missing")?;
+    p.expect("No matches")?;
+    p.send(b"\x1b")?;
+    p.expect("sample-a")?;
+    p.send(b"/missing\r")?;
+    p.expect("Input")?;
+    p.send(b"custom-id\r")?;
+    p.expect("Applied model")?;
+    p.send(b"q")?;
+    assert!(p.child.wait()?.success());
+    assert!(f.call(&["status"])?.contains("custom-id"));
     Ok(())
 }
 

@@ -22,8 +22,9 @@ curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/downlo
 
 1. 选择 **NyxID → Sign in**。程序复用已安装的 NyxID CLI，缺少时为当前用户安装。程序打开浏览器。在网页批准登录，若网页提示输入代码，使用终端显示的代码。如果预填页打不开，可选 **Open manual sign-in page** 并输入界面上的代码。也可以在另一台设备上完成，再回到终端继续登录。
 2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。首次使用时可以安装缺少的工具，已有的工具直接选择 **Set connection and model**。
-3. 已有兼容连接时，按名称和实例 ID 选择连接，再选择模型。若多协议网关已保存密钥但未出现在推荐列表里，选 **Use other connections with this protocol**。上游需要支持该客户端的协议。选择 **Add provider connection → llm.aelf.dev**后，默认浏览器会打开 NyxID 填写页，上游地址已按客户端预填。在网页保存对应分组的 key，回到界面按 **Load connections**。也可以选择供应商官方端点。没有桌面浏览器时可在手机扫码填写。授权范围须允许所选服务。服务没有模型列表时，可以在界面填写模型 ID。
-4. 从工具页选择对应的 **Launch** 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
+3. 在连接或模型列表按 `/`，输入名称或 ID 的一部分，用方向键和回车选择。按 Esc 清除筛选。若多协议网关没有出现在推荐列表里，选 **Use other connections with this protocol**。这里也会出现非模型服务，请核对实例 ID 和上游协议。没有模型列表时可用 **Enter model ID** 手动填写。
+4. 需要新连接时，选 **Add provider connection → llm.aelf.dev** 或供应商官方端点。在 NyxID 网页保存对应分组的密钥，授权允许访问该服务，然后回到界面选 **Load connections**。没有桌面浏览器时可在手机扫码填写。
+5. 从工具页选择对应的 **Launch** 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
 
 自托管用户可以在 NyxID 工具页修改部署地址。Docker 内的回环地址指向容器本身。浏览器授权所用的页面地址须能从执行批准的设备访问。
 
@@ -61,6 +62,8 @@ nyx-llm profile restore codex personal --yes
 
 ## 脚本入口
 
+原生安装使用 `nyx-llm`，下例的 `./nyx-llm` 使用 Docker。两种环境分别保存授权和模型选择。应用使用自己的 NyxID 授权，首次登录时请在网页批准终端显示的请求。已有 Agent Key 的脚本可以直接使用下文的环境变量。
+
 ```sh
 ./nyx-llm status
 ./nyx-llm login --no-wait
@@ -70,10 +73,15 @@ nyx-llm profile restore codex personal --yes
 ./nyx-llm services claude --all
 ./nyx-llm models codex --service CONNECTION_ID
 ./nyx-llm configure codex --service CONNECTION_ID --model MODEL_ID
-./nyx-llm run codex exec --help
+./nyx-llm status
+./nyx-llm run codex
 ./nyx-llm history codex --json
 ./nyx-llm restore codex SNAPSHOT_ID --yes
 ```
+
+将 `CONNECTION_ID` 换成 `services` 第一列的实例 ID，将 `MODEL_ID` 换成该实例提供的模型。Claude Code 和 Antigravity 分别用 `claude` 和 `agy` 替换 `codex`。运行前用 `status` 核对部署、连接实例和模型。再次 `configure` 可切换，`history --json` 的每条记录含原实例和模型。标准输出保留列表数据，空列表的操作提示写入标准错误。
+
+模型列表返回 HTTP 401 或 403 时，先用 `services` 确认账号还能读取连接。若可以，检查 Agent Key 的服务范围和供应商密钥的分组。分组失效时，请在 NyxID 更新对应连接，再读取模型列表。只在 NyxID 本身拒绝登录凭据时重新登录或更换环境变量中的密钥。
 
 登出、替换全局设置、更换已有模型或恢复模型、切换 NyxID 部署、更新共享工具、开启工具自动更新都需要确认。TUI 的默认选择是 **Cancel**，交互式 CLI 可直接回车取消。脚本需显式传 `--yes`。
 
