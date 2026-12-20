@@ -27,6 +27,10 @@ verify_assets() {
 retrieved=$(mktemp -d)
 trap 'rm -rf "$retrieved"' EXIT
 verify_assets
-if [ "$state" = true ]; then gh release edit "$tag" --draft=false; fi
+if [ "$state" = true ]; then
+    flags=()
+    if [[ "$tag" == *-rc.* ]]; then flags=(--prerelease --latest=false); fi
+    gh release edit "$tag" --draft=false "${flags[@]}"
+fi
 test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
 verify_assets

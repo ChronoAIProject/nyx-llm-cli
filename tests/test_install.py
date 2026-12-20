@@ -84,6 +84,8 @@ class NativeInstall(unittest.TestCase):
         )
         script = directory / "install.sh"
         shutil.copyfile(INSTALLER, script)
+        if "-rc." in version:
+            script.write_text(script.read_text().replace("\npreview=\n", f"\npreview=v{version}\n"))
         (directory / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
             for p in (payload, script)
@@ -284,6 +286,18 @@ class NativeInstall(unittest.TestCase):
         self.assertEqual(rc.read_bytes(), original)
         self.invoke(self.launcher, "uninstall")
         self.assertFalse(rc.exists())
+
+    def test_preview_requires_opt_in_and_manual_return_to_stable(self):
+        self.release("1.0.0")
+        installer = self.release("1.0.1-rc.1").with_name("install.sh")
+        self.install()
+        self.invoke("sh", str(installer))
+        self.expire()
+        self.requests.write_text("")
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.0.1-rc.1")
+        self.assertEqual(self.requests.read_text(), "")
+        self.invoke(self.launcher, "update")
+        self.assertEqual(self.invoke(self.launcher, "--version"), "nyx-llm 1.0.0")
 
     def test_install_reinstall_manual_update(self):
         self.release("1.0.0")

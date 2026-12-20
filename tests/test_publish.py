@@ -20,7 +20,7 @@ def gh(args):
         if "/commits/" in args[1]:
             print("expected-commit")
         elif state.exists():
-            print("v1.0.0\t" + state.read_text())
+            print(os.environ["TAG"] + "\t" + state.read_text())
         return 0
     operation = args[1]
     if operation == "create":
@@ -43,6 +43,8 @@ def gh(args):
             print("\n".join(p.name for p in remote.iterdir() if p != state))
     elif operation == "edit":
         assert state.read_text() == "true"
+        assert ("--prerelease" in args) == ("-rc." in os.environ["TAG"])
+        assert ("--latest=false" in args) == ("-rc." in os.environ["TAG"])
         state.write_text("false")
     else:
         raise ValueError(operation)
@@ -51,6 +53,11 @@ def gh(args):
 
 class Publish(unittest.TestCase):
     def test_resume_draft_then_verify_public_bytes(self):
+        for tag in ("v1.0.0", "v1.0.1-rc.1"):
+            with self.subTest(tag=tag):
+                self.verify_publish(tag)
+
+    def verify_publish(self, tag):
         with tempfile.TemporaryDirectory() as trial:
             root = Path(trial)
             remote = root / "remote"
@@ -65,10 +72,10 @@ class Publish(unittest.TestCase):
             (bundle / "SHA256SUMS").write_text("".join(
                 f"{hashlib.sha256((bundle/name).read_bytes()).hexdigest()}  {name}\n"
                 for name in FILES))
-            env = dict(os.environ, REMOTE=str(remote), GH_REPO="owner/project",
+            env = dict(os.environ, REMOTE=str(remote), GH_REPO="owner/project", TAG=tag,
                        PATH=str(root) + os.pathsep + os.environ["PATH"])
             def publish(**settings):
-                return subprocess.run(["bash", str(SCRIPT), "v1.0.0", "expected-commit"],
+                return subprocess.run(["bash", str(SCRIPT), tag, "expected-commit"],
                                       cwd=bundle, env=dict(env, **settings), capture_output=True)
             self.assertNotEqual(publish(INTERRUPT="1").returncode, 0)
             self.assertEqual((remote / "state").read_text(), "true")
