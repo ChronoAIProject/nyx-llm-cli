@@ -145,6 +145,28 @@ Codex 管理 `CODEX_HOME/config.toml`，默认位于 `~/.codex`；Claude Code �
 
 上传或发布失败先读取同一标签的远端 release 和文件状态，再恢复草稿。公开后若有回归，保留可复查的标签和资产，发布修正版本。需要立即恢复工作的用户可从上一稳定版本页面下载本平台二进制及 SHA256SUMS，比对校验值后运行旧二进制，保留现有档案和全局 CLI。用该版本的 profile restore 还原已备份的设置，再验证用户原入口。维护者在路线图 Issue 记录受影响平台、恢复版本与验证结果。
 
+## 自动启动与网页恢复
+
+[路线图 #80](https://github.com/ChronoAIProject/nyx-llm-cli/issues/80) 从“客户端在当前目录启动一次并传回退出码”倒推。入口需要当前部署的模型快照。快照来自已有选择或首次发现。发现前需要有效授权。安装和网页请求都有副作用，自动刷新只读取现有请求，明确过期才换新。
+
+```text
+install.sh -> start / interactive default -> ui.rs
+        +-- nyx.rs -> device grant -> retry original action
+        |              + expired -> replace URL, code and QR together
+        |              + denied  -> stop
+        +-- keys + models -> state.rs -> snapshot -> launch.rs -> cwd + exit status
+                + missing -> browser form -> status / keys -> discover again
+                + incompatible or changed -> explain and preserve saved choice
+tui -> tools / guided setup -> explicit changes and project selection
+```
+
+| 交付与依赖 | 判定 |
+| --- | --- |
+| #81 身份恢复 | 核对部署、请求 ID、退出码和错误码。临时错误保留原请求，成功后只恢复原操作。 |
+| #82 连接发现 | 过滤协议、权限与凭据，再按实例和模型 ID 决定首选。已有快照在设置锁内复核，禁止自动覆盖。 |
+| #83 入口与表单，依赖 #81、#82 | 终端安装、无参和 start 到达同一启动入口。网页批准或保存后自动继续。tui 保留手动选择。 |
+| #84 集成验收 | 离线伪终端核对无按键、拒绝、取消和换码，联网入口核对厂商协议，本机 NyxID 测授权、限流和 GET 延迟。证据附在各事项。 |
+
 ## v0.4.0 终端交互与逐项验收
 
 起点为 v0.3.2。首次用户要能直接登录、找到现有配置并试用另一份设置。已有账号和多个 CLI 的用户要能在真正生效前取消会影响账户、全局工具或持久配置的操作。脚本继续使用同一操作层。路线图由 [#42](https://github.com/ChronoAIProject/nyx-llm-cli/issues/42) 跟踪。

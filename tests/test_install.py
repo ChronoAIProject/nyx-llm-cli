@@ -78,7 +78,7 @@ class NativeInstall(unittest.TestCase):
             "    assert all(os.isatty(fd) for fd in (0, 1, 2))\n"
             "    with open(os.environ['WIZARD']) as lock:\n"
             "        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)\n"
-            "    print('wizard received', input())\n"
+            "    print('automatic start')\n"
             "    sys.exit(int(os.environ.get('WIZARD_EXIT', '0')))\n"
             f"print('nyx-llm {version}' if sys.argv[1:] == ['--version'] else json.dumps(sys.argv[1:]))\n"
         )
@@ -99,16 +99,14 @@ class NativeInstall(unittest.TestCase):
     def install(self, success=True):
         return self.invoke("sh", stdin=INSTALLER.read_text(), success=success)
 
-    def interactive(self, answers, shell="/bin/bash", status=0):
-        # sh consumes the release script on stdin. Only the controlling terminal
-        # receives the answers, just like the public curl | sh command.
+    def interactive(self, shell="/bin/bash", status=0):
+        # The controlling terminal receives no keystrokes during curl | sh.
         def attach_tty():
             os.setsid()
             fcntl.ioctl(2, termios.TIOCSCTTY, 0)
 
         master, slave = pty.openpty()
         try:
-            os.write(master, answers.encode())
             result = subprocess.run(
                 ["sh"], input=INSTALLER.read_bytes(), cwd=self.home, stdout=subprocess.PIPE,
                 stderr=slave, preexec_fn=attach_tty, timeout=15,
@@ -126,25 +124,26 @@ class NativeInstall(unittest.TestCase):
     def expire(self):
         (self.native / "last-check").write_text("1\n")
 
-    def test_private_install_opens_wizard_on_tty_after_unlock(self):
+    def test_install_opens_on_tty_after_unlock_without_input(self):
         self.release("1.0.0")
         self.env["WIZARD_EXIT"] = "23"
-        output = self.interactive("n\ny\nmy project\n", status=23)
-        self.assertIn("wizard received my project", output)
-        self.assertFalse(self.launcher.parent.exists())
-        self.assertFalse((self.home / ".bashrc").exists())
+        output = self.interactive(status=23)
+        self.assertIn("automatic start", output)
+        self.assertNotIn("[y/N]", output)
+        self.assertTrue(self.launcher.is_symlink())
         self.assertEqual(self.invoke(self.private, "--version"), "nyx-llm 1.0.0")
         self.release("1.1.0")
         self.env["LATEST"] = "v1.1.0"
         self.expire()
         self.assertEqual(self.invoke(self.private, "--version"), "nyx-llm 1.1.0")
-        self.assertFalse(self.launcher.exists())
+        self.assertTrue(self.launcher.is_symlink())
 
     def test_private_install_skips_public_conflict_and_prints_command(self):
         self.release("1.0.0")
         self.launcher.parent.mkdir(parents=True)
         self.launcher.write_text("another CLI")
-        output = self.interactive("no\nno\n")
+        output = self.interactive()
+        self.assertIn("automatic start", output)
         self.assertIn("native/launcher start", output)
         self.assertEqual(self.launcher.read_text(), "another CLI")
         self.assertEqual(json.loads(self.invoke(self.private, "start")), ["start"])
@@ -156,7 +155,7 @@ class NativeInstall(unittest.TestCase):
         bashrc.write_bytes(b"existing text without newline")
         bashrc.chmod(0o640)
         profile.write_bytes(b"# preferred login file\n")
-        output = self.interactive("yes\nno\n")
+        output = self.interactive()
         self.assertIn("nyx-llm start", output)
         self.assertIn("uninstall", output)
         self.assertTrue(self.launcher.is_symlink())
@@ -169,7 +168,7 @@ class NativeInstall(unittest.TestCase):
         fragment = installed[len(b"existing text without newline"):].decode()
         result = self.invoke("sh", stdin=fragment * 2 + 'printf "%s" "$PATH"\n')
         self.assertEqual(result, f"{self.env['PATH']}:{self.launcher.parent}")
-        self.interactive("y\nn\n")
+        self.interactive()
         self.assertEqual(bashrc.read_bytes(), installed)
         bashrc.write_bytes(b"# user prefix\n" + installed + b"\n# user suffix")
         data = self.native.parent / "settings"
@@ -189,8 +188,8 @@ class NativeInstall(unittest.TestCase):
     def test_zsh_install_open_and_restore_missing_rc(self):
         self.release("1.0.0", "nyx-llm-macos-arm64")
         self.env.update(SYSTEM="Darwin", ARCH="arm64")
-        output = self.interactive("y\ny\nfolder\n", "/bin/zsh")
-        self.assertIn("wizard received folder", output)
+        output = self.interactive("/bin/zsh")
+        self.assertIn("automatic start", output)
         rc = self.home / ".zshrc"
         self.assertIn("$HOME/.local/bin", rc.read_text())
         self.assertFalse((self.home / ".bashrc").exists())
@@ -206,18 +205,18 @@ class NativeInstall(unittest.TestCase):
         self.assertTrue(self.launcher.is_symlink())
         self.assertEqual(rc.read_text(), "# user\n")
         self.env["PATH"] += f":{self.launcher.parent}"
-        self.interactive("y\nn\n")
+        self.interactive()
         self.invoke(self.launcher, "uninstall")
         self.assertEqual(rc.read_text(), "# user\n")
         self.assertFalse((self.home / ".profile").exists())
 
     def test_changed_path_or_replaced_command_is_never_overwritten(self):
         self.release("1.0.0")
-        self.interactive("y\nn\n", "/bin/zsh")
+        self.interactive("/bin/zsh")
         rc = self.home / ".zshrc"
         edited = rc.read_text().replace(".local/bin", "other/bin")
         rc.write_text(edited)
-        self.interactive("y\nn\n", "/bin/zsh", status=1)
+        self.interactive("/bin/zsh", status=1)
         self.assertEqual(rc.read_text(), edited)
         self.invoke(self.launcher, "uninstall", success=False)
         self.assertEqual(rc.read_text(), edited)
@@ -233,7 +232,7 @@ class NativeInstall(unittest.TestCase):
         target = self.home / "dotfiles"
         target.write_text("# mine\n")
         rc.symlink_to(target)
-        self.interactive("y\nn\n", status=1)
+        self.interactive(status=1)
         self.assertTrue(rc.is_symlink())
         self.assertEqual(target.read_text(), "# mine\n")
         self.assertFalse((self.home / ".profile").exists())
@@ -247,13 +246,13 @@ class NativeInstall(unittest.TestCase):
         rc = self.home / ".bashrc"
         rc.write_text("# locked\n")
         rc.chmod(0o444)
-        self.interactive("y\nn\n", status=1)
+        self.interactive(status=1)
         self.assertEqual(login.read_text(), "# login\n")
         self.assertEqual(rc.read_text(), "# locked\n")
         self.assertFalse(self.launcher.is_symlink())
         self.assertEqual(list(self.native.glob("path.*")), [])
         rc.chmod(0o644)
-        self.interactive("y\nn\n")
+        self.interactive()
         self.invoke(self.launcher, "uninstall")
         self.assertEqual(login.read_text(), "# login\n")
 
@@ -263,18 +262,18 @@ class NativeInstall(unittest.TestCase):
         rc.write_text("# keep me\n")
         self.mock_command("mv")
         self.env["FAIL_PROFILE"] = "1"
-        self.interactive("y\nn\n", "/bin/zsh", status=74)
+        self.interactive("/bin/zsh", status=74)
         self.assertEqual(rc.read_text(), "# keep me\n")
         self.assertEqual(list(self.native.glob("path.*")), [])
         self.assertFalse(self.launcher.is_symlink())
         del self.env["FAIL_PROFILE"]
-        self.interactive("y\nn\n", "/bin/zsh")
+        self.interactive("/bin/zsh")
         self.invoke(self.launcher, "uninstall")
         self.assertEqual(rc.read_text(), "# keep me\n")
 
     def test_running_client_blocks_uninstall(self):
         self.release("1.0.0")
-        self.interactive("y\nn\n", "/bin/zsh")
+        self.interactive("/bin/zsh")
         rc = self.home / ".zshrc"
         original = rc.read_bytes()
         with (self.native / "update.lock").open() as lock:

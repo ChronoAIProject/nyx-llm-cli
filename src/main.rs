@@ -33,7 +33,7 @@ enum Switch {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Sign in, choose a model and open a project
+    /// Automatically sign in and launch a compatible client in this directory
     Start,
     /// Use the saved model in a project. Pass client options after --
     Open {
@@ -189,6 +189,89 @@ fn confirm(yes: bool, question: &str) -> Result<bool> {
     Ok(accepted)
 }
 
+fn show_sign_in(mut out: impl Write, challenge: &nyx::Challenge, open: bool) -> Result<()> {
+    writeln!(out, "Sign-in URL: {}\nDevice code: {}", challenge.url, challenge.code)?;
+    if let Some(manual) = &challenge.manual_url {
+        writeln!(out, "If the link fails, enter the code at {manual}")?;
+    }
+    out.flush()?;
+    if open {
+        let _ = ui::open_browser(&challenge.url);
+    }
+    Ok(())
+}
+
+fn wait_for_sign_in(
+    id: &str,
+    mut resume: impl FnMut(&str) -> Result<()>,
+    renew: impl FnOnce(&str) -> Result<String>,
+    mut pause: impl FnMut(&anyhow::Error),
+) -> Result<()> {
+    let mut wait = |id: &str| loop {
+        match resume(id) {
+            Err(error) if error.is::<nyx::SignInPending>() => pause(&error),
+            outcome => break outcome,
+        }
+    };
+    match wait(id) {
+        Err(error) if error.is::<nyx::SignInExpired>() => wait(&renew(id)?),
+        outcome => outcome,
+    }
+}
+
+fn resume_interactive(nyx: &Nyx, id: &str, mut out: impl Write) -> Result<()> {
+    wait_for_sign_in(
+        id,
+        |id| nyx.resume(Some(id)),
+        |expired| {
+            let next = nyx.renew(expired)?;
+            writeln!(out, "The previous device code expired. Use this new code.")?;
+            show_sign_in(&mut out, &next, true)?;
+            Ok(next.request_id)
+        },
+        |error| {
+            eprintln!("{error}. Retrying the same request...");
+            // NyxID enforces any longer server-specified delay on the next resume.
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        },
+    )
+}
+
+#[test]
+fn interactive_sign_in_renews_only_once_and_only_on_expiry() {
+    for expires_again in [false, true] {
+        let mut checked = Vec::new();
+        let result = wait_for_sign_in(
+            "original",
+            |id| {
+                checked.push(id.to_owned());
+                if id == "original" || expires_again {
+                    return Err(nyx::SignInExpired.into());
+                }
+                Ok(())
+            },
+            |id| {
+                assert_eq!(id, "original");
+                Ok("replacement".into())
+            },
+            |_| panic!("expired requests cannot be retried"),
+        );
+        assert_eq!(checked, ["original", "replacement"]);
+        if expires_again {
+            assert!(result.unwrap_err().is::<nyx::SignInExpired>());
+        } else {
+            result.unwrap();
+        }
+    }
+    let denied = wait_for_sign_in(
+        "original",
+        |_| anyhow::bail!("denied"),
+        |_| panic!("denial must not create a new request"),
+        |_| panic!("denial must not retry the same request"),
+    );
+    assert_eq!(denied.unwrap_err().to_string(), "denied");
+}
+
 fn with_sign_in<T>(nyx: &Nyx, operation: impl Fn() -> Result<T>) -> Result<T> {
     match operation() {
         Err(error) if nyx::needs_sign_in(&error) => {
@@ -196,12 +279,8 @@ fn with_sign_in<T>(nyx: &Nyx, operation: impl Fn() -> Result<T>) -> Result<T> {
                 return Err(error.context("NyxID login required. Run `nyx-llm login` in a terminal"));
             }
             let challenge = nyx.login()?;
-            eprintln!("Sign-in URL: {}\nDevice code: {}", challenge.url, challenge.code);
-            if let Some(manual) = &challenge.manual_url {
-                eprintln!("Manual sign-in: {manual}");
-            }
-            let _ = ui::open_browser(&challenge.url);
-            nyx.resume(Some(&challenge.request_id))?;
+            show_sign_in(io::stderr(), &challenge, true)?;
+            resume_interactive(nyx, &challenge.request_id, io::stderr())?;
             operation()
         }
         outcome => outcome,
@@ -295,7 +374,7 @@ fn execute(app: App) -> Result<i32> {
         return Ok(0);
     }
     let store = Store::open()?;
-    match action.unwrap_or(Action::Tui) {
+    match action.unwrap_or(Action::Start) {
         Action::Profile { command, confirmed } => {
             return profile(&store, command, yes || confirmed);
         }
@@ -404,24 +483,26 @@ fn execute(app: App) -> Result<i32> {
         Action::Login { no_wait } => {
             let nyx = Nyx::new(&store)?;
             let challenge = nyx.login()?;
-            println!(
-                "Sign-in URL: {}\nDevice code: {}",
-                challenge.url, challenge.code
-            );
-            if let Some(manual) = &challenge.manual_url {
-                println!("If the link fails, enter the code at {manual}");
-            }
-            io::stdout().flush()?;
+            let interactive = !no_wait && io::stdin().is_terminal() && io::stdout().is_terminal();
+            show_sign_in(io::stdout(), &challenge, interactive)?;
             if !no_wait {
-                if io::stdin().is_terminal() && io::stdout().is_terminal() {
-                    let _ = ui::open_browser(&challenge.url);
+                if interactive {
+                    resume_interactive(&nyx, &challenge.request_id, io::stdout())?;
+                } else {
+                    nyx.resume(Some(&challenge.request_id))?;
                 }
-                nyx.resume(Some(&challenge.request_id))?;
                 println!("Signed in")
             }
         }
         Action::Resume => {
-            Nyx::new(&store)?.resume(None)?;
+            let nyx = Nyx::new(&store)?;
+            if io::stdin().is_terminal() && io::stdout().is_terminal() {
+                let pending = nyx.pending_challenge()?
+                    .context("No device sign-in is pending. Start a new sign-in")?;
+                resume_interactive(&nyx, &pending.request_id, io::stdout())?;
+            } else {
+                nyx.resume(None)?;
+            }
             println!("Signed in")
         }
         Action::Logout { confirmed } => {

@@ -1,6 +1,6 @@
 # Nyx LLM
 
-在英文全屏终端里管理 NyxID、Codex、Claude Code 和 Google Antigravity。用方向键和回车安装工具、登录、连接模型服务、选择模型和启动客户端。CLI 子命令和全屏菜单使用同一份 Rust 程序，界面只提供英文。
+在信任的项目目录打开 `nyx-llm`，应用会登录 NyxID、查找可用连接和模型，并在当前目录启动 Codex、Claude Code 或 Google Antigravity。终端界面为英文。运行 `nyx-llm tui` 可手动管理工具、模型、账户和档案。
 
 ## 本机安装
 
@@ -10,10 +10,12 @@
 curl -fsSL https://github.com/ChronoAIProject/nyx-llm-cli/releases/latest/download/install.sh | sh
 ```
 
-1. 第一次询问时，输入 `y` 让当前用户在任意目录使用 `nyx-llm`。无需 sudo。若 PATH 缺少 `~/.local/bin`，安装器会为 Bash 或 Zsh 添加一段设置，新终端生效。当前终端可用 `~/.local/bin/nyx-llm start`。直接回车仅安装到私有目录，以后用 `~/.local/share/nyx-llm-cli/native/launcher start` 打开。
-2. 第二次询问时，输入 `y` 立即打开。首次登录会按需安装 NyxID。扫描二维码、点击网址或按 `o` 打开浏览器，在网页批准后回到终端按回车。已登录时直接选客户端。
-3. 用方向键和回车选择 Codex、Claude Code 或 Google Antigravity。按提示安装缺少的客户端，选择连接和模型。下次可选 **Use saved model**。
-4. 在 **Choose a project** 中选择当前目录、浏览其他文件夹，或选 **Clone a Git repository**，输入 HTTPS 或 SSH 地址并确认新文件夹名。请只打开信任的项目。原生版沿用系统 Git 的全局配置、凭据助手和 SSH Agent。请勿把令牌或密码写进地址。克隆要求本机有 Git 和可用的认证，失败后可以检查目标目录并重试。
+交互安装会创建当前用户的命令，必要时为 Bash 或 Zsh 添加可撤销的 PATH 设置，并立即在当前目录启动。遇到其他程序占用同名文件时保留它，使用 `~/.local/share/nyx-llm-cli/native/launcher`。无需 sudo。
+
+1. 首次使用时，程序会按需安装 NyxID 并打开浏览器。请在网页核对并批准本人的登录请求。浏览器未打开时可扫码或按 `o`。批准后终端自动继续，设备码过期会换新。按 Esc 可取消等待。
+2. 应用优先使用当前部署已保存的配置。多款客户端已有配置时按 Codex、Claude Code、Antigravity 顺序取首个。首次使用优先考虑已安装的客户端和有兼容连接的服务，缺少客户端时自动安装。连接和模型按 ID 排序，跳过不可用项。不会自动切换到单独计费的 NyxID Platform。
+3. 没有兼容连接时，应用打开对应官方供应商的 NyxID 表单。若账号没有凭据，需要本人在网页提供。保存后终端自动刷新。连接缺少可用模型列表时，应用会说明原因，保留已有配置。
+4. 客户端在当前目录启动，退出码传回终端。要手动选项目或克隆仓库，使用 `nyx-llm tui` 的 **Guided setup**。请勿把令牌或密码写进 Git 地址。
 
 ### 日常使用
 
@@ -24,7 +26,7 @@ nyx-llm open codex ~/work/my-app -- --version
 nyx-llm open codex ./new-project --clone git@github.com:owner/repo.git
 ```
 
-`open` 使用已选模型，只更改客户端工作目录。克隆目标必须是尚不存在的新目录，父目录须已存在。只输入 `nyx-llm` 可进入完整工具菜单。非交互安装沿用 `~/.local/bin/nyx-llm` 入口，跳过提问、PATH 修改和自动打开。
+`open` 使用已选模型，只更改客户端工作目录。克隆目标必须是尚不存在的新目录，父目录须已存在。`nyx-llm` 和 `nyx-llm start` 在终端中使用同一套自动流程。非交互安装沿用 `~/.local/bin/nyx-llm` 入口，跳过 PATH 修改和自动打开。
 
 ### 撤销与更新
 
@@ -36,19 +38,19 @@ nyx-llm open codex ./new-project --clone git@github.com:owner/repo.git
 
 ## Docker 与首次登录
 
-**Docker 用户**可以解压本仓源码。运行 `./nyx-llm start` 进入向导，工作目录和 Git 凭据属于容器用户。需要使用宿主机 Git 凭据时请选择原生安装。在 Mac 上双击源码目录中的 **Nyx LLM.command**，或从本目录打开 `./nyx-llm`，即可进入下述完整菜单。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。
+**Docker 用户**可以解压本仓源码。运行 `./nyx-llm` 或在 Mac 上双击 **Nyx LLM.command** 自动启动。工作目录和 Git 凭据属于容器用户。第一次打开会构建应用。使用 Colima 的机器可以由启动器启动专用虚拟机。下述高级菜单使用 `./nyx-llm tui`。
 
 1. 选择 **NyxID → Sign in**。程序复用已安装的 NyxID CLI，缺少时为当前用户安装。程序打开浏览器。在网页批准登录，若网页提示输入代码，使用终端显示的代码。如果预填页打不开，可选 **Open manual sign-in page** 并输入界面上的代码。也可以在另一台设备上完成，再回到终端继续登录。
 2. 在同一首页选择 **Codex**、**Claude Code** 或 **Google Antigravity**。首次使用时可以安装缺少的工具，已有的工具直接选择 **Set connection and model**。
 3. 在连接或模型列表按 `/`，输入名称或 ID 的一部分，用方向键和回车选择。按 Esc 清除筛选。若多协议网关没有出现在推荐列表里，选 **Use other connections with this protocol**。这里也会出现非模型服务，请核对实例 ID 和上游协议。没有模型列表时可用 **Enter model ID** 手动填写。
-4. 需要新连接时，选 **Add provider connection → llm.aelf.dev** 或供应商官方端点。在 NyxID 网页保存对应分组的密钥，授权允许访问该服务，然后回到界面选 **Load connections**。没有桌面浏览器时可在手机扫码填写。
+4. 需要新连接时，选 **Add provider connection → llm.aelf.dev** 或供应商官方端点。在 NyxID 网页保存对应分组的密钥，授权允许访问该服务，列表会自动刷新。没有桌面浏览器时可在手机扫码填写。
 5. 从工具页选择对应的 **Launch** 菜单项。客户端退出后回到工具页。之后可在这里切换模型、查看历史、恢复选择或开启每 24 小时的启动时更新。
 
 自托管用户可以在 NyxID 工具页修改部署地址。Docker 内的回环地址指向容器本身。浏览器授权所用的页面地址须能从执行批准的设备访问。
 
 **日常使用**时，工具页的 **Launch** 和 `nyx-llm run` 都通过 NyxID 使用当前部署上次选定的连接和模型。若换到新部署，先选一次模型。切回原部署会找回原来的选择和历史。可以在另一个终端切换模型，正在运行的会话继续使用原选择。若菜单上的选择已过时，启动前会刷新工具页，核对后再按回车。
 
-设备码过期或授权被拒后，回到 **Sign in** 重新申请。遇到临时网络错误，选 **Continue sign-in** 继续同一个请求。
+终端每 5 秒检查一次设备授权，NyxID 指定更长等待时间时以它为准。拒绝后会停止。全屏界面最多自动换码 3 次，交互式脚本命令最多 1 次。取消后再次打开可继续待批准的登录。
 
 ### Antigravity 使用 NyxID 平台额度
 

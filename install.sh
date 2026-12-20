@@ -134,16 +134,14 @@ update_due() {
     [ "$previous" -gt "$now" ] || [ "$previous" -le "$((now - 86400))" ]
 }
 
-confirm() {
-    printf '%s [y/N] ' "$1" >/dev/tty
-    IFS= read -r answer </dev/tty || return 1
-    case $answer in y|Y|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
+entry_available() {
+    if [ -e "$entry" ] || [ -L "$entry" ]; then
+        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ]
+    fi
 }
 
 check_entry() {
-    if [ -e "$entry" ] || [ -L "$entry" ]; then
-        [ -L "$entry" ] && [ "$(readlink "$entry")" = "$launcher" ] || fail "Another program already exists at $entry"
-    fi
+    entry_available || fail "Another program already exists at $entry"
 }
 
 # Include both newlines in the owned text so removal restores even an
@@ -288,9 +286,7 @@ main() {
     mode=public
     if [ -t 2 ] && ( : <>/dev/tty ) 2>/dev/null; then
         interactive=yes
-        if ! confirm 'Install nyx-llm as a user command and add ~/.local/bin to PATH if needed?'; then
-            mode=private
-        fi
+        if ! entry_available; then mode=private; fi
     fi
     if [ "$mode" = public ]; then check_entry; fi
     case :${PATH:-}: in
@@ -309,7 +305,7 @@ main() {
         fi
         printf 'Undo the user command and PATH changes with ~/.local/bin/nyx-llm uninstall.\n'
     fi
-    if [ "$interactive" = yes ] && confirm 'Open nyx-llm now?'; then
+    if [ "$interactive" = yes ]; then
         exec "$launcher" start </dev/tty >/dev/tty 2>&1
     fi
 }

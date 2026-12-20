@@ -38,6 +38,28 @@ impl std::fmt::Display for SignInRequired {
 
 impl std::error::Error for SignInRequired {}
 
+#[derive(Debug)]
+pub struct SignInExpired;
+
+impl std::fmt::Display for SignInExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The device code has expired. Start a new sign-in (login_expired)")
+    }
+}
+
+impl std::error::Error for SignInExpired {}
+
+#[derive(Debug)]
+pub struct SignInPending(String);
+
+impl std::fmt::Display for SignInPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignInPending {}
+
 pub fn using_env_token() -> bool {
     env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty())
 }
@@ -124,6 +146,29 @@ enum ModelRequest<'a> {
     Provider(&'a Service),
     Platform(Option<&'a str>),
 }
+
+pub struct ConnectLink {
+    pub url: String,
+    pub id: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum LinkStatus {
+    Pending,
+    Completed(Option<String>),
+    Expired,
+    Cancelled,
+}
+
+#[derive(Debug)]
+pub struct TemporaryReadFailure;
+
+impl std::fmt::Display for TemporaryReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NyxID is temporarily unavailable")
+    }
+}
+impl std::error::Error for TemporaryReadFailure {}
 
 pub struct Nyx {
     store: Store,
@@ -300,6 +345,23 @@ impl Nyx {
         if let Some(challenge) = self.pending_challenge()? {
             return Ok(challenge);
         }
+        self.issue_challenge(None)
+    }
+
+    pub fn renew(&self, expired_id: &str) -> Result<Challenge> {
+        let _lock = self.store.lock(Tool::Nyxid)?;
+        ensure!(
+            self.pending_challenge()?.is_none(),
+            "The sign-in request changed. Reopen the pending request"
+        );
+        ensure!(
+            Self::new(&self.store)?.base == self.base,
+            "NyxID deployment changed. Reopen the operation."
+        );
+        self.issue_challenge(Some(expired_id))
+    }
+
+    fn issue_challenge(&self, expired_id: Option<&str>) -> Result<Challenge> {
         let output = self.cli(&[
             "login",
             "--agent-key",
@@ -313,8 +375,12 @@ impl Nyx {
             "--output",
             "json",
         ])?;
-        let response = login_result(&output)?;
+        let response = login_result(&output, None)?;
         let challenge = sign_in_challenge(&response, &self.base)?;
+        ensure!(
+            expired_id != Some(challenge.request_id.as_str()),
+            "NyxID returned the expired request. Start a new sign-in"
+        );
         write(&self.pending_path(), &challenge)?;
         Ok(challenge)
     }
@@ -338,6 +404,10 @@ impl Nyx {
                 "The sign-in request changed. Reopen the pending request"
             );
         }
+        ensure!(
+            Self::new(&self.store)?.base == self.base,
+            "NyxID deployment changed. Reopen the operation."
+        );
         if once {
             args.push("--once");
         }
@@ -346,24 +416,7 @@ impl Nyx {
     }
 
     fn finish_resume(&self, output: &Output) -> Result<()> {
-        if !output.status.success() {
-            if let Ok(body) = serde_json::from_slice::<Value>(&output.stdout) {
-                let code = body["error"]["code"].as_str();
-                if matches!(
-                    (output.status.code(), code),
-                    (Some(11), Some("login_denied"))
-                        | (Some(12), Some("login_expired"))
-                        | (Some(13), Some("login_already_delivered"))
-                        | (Some(16), Some("login_request_not_found"))
-                        | (Some(18), Some("login_code_invalid"))
-                        | (Some(23), Some("mfa_step_up_required"))
-                ) {
-                    remove_file(&self.pending_path())?;
-                }
-            }
-            return login_result(output).map(|_| ());
-        }
-        let body = login_result(output)?;
+        let body = login_result(output, Some(&self.pending_path()))?;
         ensure!(
             body["status"] == "authenticated"
                 && body["auth"]["auth_kind"] == "agent_key"
@@ -472,6 +525,7 @@ impl Nyx {
             Some(ModelRequest::Platform(Some(after))) => request.query("after", after),
             _ => request,
         };
+        let reading = payload.is_none();
         let response = match payload {
             Some(json) => request.send_json(json),
             None => request.call(),
@@ -487,6 +541,10 @@ impl Nyx {
             ureq::Error::Status(403, _) => {
                 anyhow::anyhow!("NyxID denied access (HTTP 403). Check the Agent Key permissions and connection scope")
             }
+            ureq::Error::Status(code @ (429 | 500..=599), _) if reading =>
+                anyhow::Error::new(TemporaryReadFailure).context(format!("NyxID request failed (HTTP {code})")),
+            ureq::Error::Transport(err) if reading =>
+                anyhow::Error::new(TemporaryReadFailure).context(format!("NyxID network request failed ({})", err.kind())),
             ureq::Error::Status(code, _) => anyhow::anyhow!("NyxID request failed (HTTP {code})"),
             ureq::Error::Transport(err) => anyhow::anyhow!("NyxID network request failed ({})", err.kind()),
         })?;
@@ -510,12 +568,36 @@ impl Nyx {
     }
 
     pub fn connect(&self, t: Tool, upstream: Upstream) -> Result<String> {
+        Ok(self.connect_link(t, upstream)?.url)
+    }
+
+    pub fn connect_link(&self, t: Tool, upstream: Upstream) -> Result<ConnectLink> {
         let response = self.request(
             &format!("{}/api/v1/connect-links", self.base),
             None,
             Some(upstream.connect_payload(t)?),
         )?;
-        Ok(browser_url(field(&response, "connect_url")?)?.into())
+        Ok(ConnectLink {
+            url: browser_url(field(&response, "connect_url")?)?.into(),
+            id: response["id"].as_str().map(str::to_owned),
+        })
+    }
+
+    pub fn link_status(&self, id: &str) -> Result<LinkStatus> {
+        ensure!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+            "Invalid connection request ID");
+        let url = format!("{}/api/v1/connect-links/{id}", self.base);
+        let body = self.request(&url, None, None)?;
+        ensure!(body["id"] == id, "The connection request changed");
+        Ok(match field(&body, "status")? {
+            "pending" => LinkStatus::Pending,
+            "completed" => LinkStatus::Completed(
+                body["connected_service"]["id"].as_str().map(str::to_owned)
+            ),
+            "expired" => LinkStatus::Expired,
+            "cancelled" => LinkStatus::Cancelled,
+            _ => bail!("Unknown connection request status"),
+        })
     }
 
     pub fn services(&self, tool: Tool, all: bool) -> Result<Vec<Service>> {
@@ -539,8 +621,76 @@ impl Nyx {
 
     fn connections(&self, tool: Tool, all: bool, id: Option<&str>) -> Result<Vec<Service>> {
         tool.catalog()?;
-        let body = self.request(&format!("{}/api/v1/keys", self.base), None, None)?;
-        parse_services(&self.base, tool, &body, all, id)
+        let filter = if all { Discovery::All } else { Discovery::Recommended };
+        parse_services(&self.base, tool, &self.keys()?, filter, id)
+    }
+
+    fn keys(&self) -> Result<Value> {
+        self.request(&format!("{}/api/v1/keys", self.base), None, None)
+    }
+
+    pub fn automatic_client(&self, preferred: Tool) -> Result<Tool> {
+        preferred.catalog()?;
+        let keys = self.keys()?;
+        for tool in [preferred, Tool::Codex, Tool::Claude, Tool::Agy] {
+            if !parse_services(&self.base, tool, &keys, Discovery::Automatic, None)?.is_empty() {
+                return Ok(tool);
+            }
+        }
+        Ok(preferred)
+    }
+
+    pub fn automatic(&self, tool: Tool) -> Result<Option<Selection>> {
+        self.automatic_for(tool, None)
+    }
+
+    pub fn automatic_for(&self, tool: Tool, connected: Option<&str>) -> Result<Option<Selection>> {
+        tool.catalog()?;
+        let saved = self.settings(tool)?.current.map(|r| r.selection);
+        let id = saved.as_ref().map(|s| s.id.as_str()).or(connected);
+        let mut services = if id == Some(PLATFORM_ID) {
+            vec![self.service(tool, PLATFORM_ID)?]
+        } else {
+            parse_services(&self.base, tool, &self.keys()?, Discovery::Automatic, id)?
+        };
+        if let Some(saved) = saved {
+            // Manual models may have no catalog. Keep the exact revision, including
+            // its label, only while the original instance still has the same route.
+            ensure!(
+                services.len() == 1 && services[0].endpoint == saved.endpoint
+                    && services[0].pin_instance == saved.pin_instance,
+                "The saved {} connection is unavailable or has changed. Check it in NyxID or choose a connection in nyx-llm tui",
+                tool.label()
+            );
+            self.selection(&services[0], &saved.model)?;
+            return Ok(Some(saved));
+        }
+        if services.is_empty() {
+            return Ok(None);
+        }
+
+        services.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        let mut failure = None;
+        for service in services {
+            match self.provider_models(&service, Some(tool)) {
+                Ok(models) => {
+                    if let Some(model) = models.into_iter().min() {
+                        return self.selection(&service, &model).map(Some);
+                    }
+                }
+                Err(error) if needs_sign_in(&error) => return Err(error),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error.context("No usable model found. Check the provider's model list and permissions"));
+        }
+        bail!(
+            "No compatible {} connection listed a usable model. Check the provider's model list or choose another connection in nyx-llm tui",
+            tool.label()
+        )
     }
 
     pub fn models(&self, service: &mut Service) -> Result<Vec<String>> {
@@ -549,6 +699,10 @@ impl Nyx {
             service.platform_catalog = Some(models.clone());
             return Ok(models);
         }
+        self.provider_models(service, None)
+    }
+
+    fn provider_models(&self, service: &Service, automatic: Option<Tool>) -> Result<Vec<String>> {
         if !service.model_list {
             return Ok(Vec::new());
         }
@@ -561,7 +715,7 @@ impl Nyx {
             .as_array()
             .or_else(|| body["models"].as_array())
             .or_else(|| body.as_array())
-            .context("NyxID returned no model list. Enter a model ID manually")?;
+            .context("The provider returned no model list")?;
         let mut seen = HashSet::new();
         let mut models = Vec::new();
         for row in rows {
@@ -571,7 +725,11 @@ impl Nyx {
                 .or_else(|| row["name"].as_str())
             {
                 let id = id.strip_prefix("models/").unwrap_or(id).trim();
-                if !id.is_empty() && !id.chars().any(char::is_control) && seen.insert(id) {
+                if !id.is_empty()
+                    && !id.chars().any(char::is_control)
+                    && automatic.is_none_or(|tool| compatible_model(tool, row, id))
+                    && seen.insert(id)
+                {
                     models.push(id.to_owned());
                 }
             }
@@ -669,7 +827,7 @@ fn checked_token(raw: &str) -> Result<String> {
     Ok(raw.to_owned())
 }
 
-fn login_result(output: &Output) -> Result<Value> {
+fn login_result(output: &Output, pending: Option<&Path>) -> Result<Value> {
     if output.status.success() {
         return serde_json::from_slice(&output.stdout).context("NyxID returned an invalid JSON sign-in response");
     }
@@ -679,16 +837,47 @@ fn login_result(output: &Output) -> Result<Value> {
         "login_denied" => "Device authorization was denied. Start a new sign-in",
         "login_expired" => "The device code has expired. Start a new sign-in",
         "login_already_delivered" => "Authorization was already delivered. Check your sign-in status or sign in again",
-        "login_pending" | "login_rate_limited" | "login_resume_busy" => "Open the sign-in page, approve the request, then choose Continue",
-        "login_request_not_found" | "login_code_invalid" => "The authorization request is no longer valid. Start a new sign-in",
+        "login_pending" => "Waiting for approval on the NyxID sign-in page",
+        "login_rate_limited" => "NyxID is rate limiting sign-in checks. Wait before trying again",
+        "login_resume_busy" => "Another process is checking this sign-in request",
+        "login_request_not_found" => "The local authorization request is missing. Start a new sign-in",
+        "login_code_invalid" => "This authorization was cancelled or is invalid. Start a new sign-in",
         "mfa_step_up_required" => "Complete multifactor authentication on the authorization page, then sign in again",
         "login_destination_mismatch" => "The requested deployment or identity differs from the original authorization",
         "login_unsupported" => "This deployment does not support Agent Key device authorization",
-        "login_unavailable" => "Could not reach NyxID. Check your network and resume the pending request",
+        "login_unavailable" => "NyxID is unavailable. Check your connection and try again",
         "login_storage_failed" => "Could not save the authorization state. Check the app directory",
         _ => "NyxID authorization command failed",
     };
-    bail!("{message} ({code}, {})", output.status)
+    let detail = format!("{message} ({code}, {})", output.status);
+    if let Some(path) = pending {
+        // Only a matching exit status and JSON code can change the displayed request.
+        match (output.status.code(), code) {
+            (Some(10), "login_pending")
+            | (Some(14), "login_rate_limited")
+            | (Some(15), "login_resume_busy")
+            | (Some(19), "login_unavailable") => return Err(SignInPending(detail).into()),
+            (Some(12), "login_expired") => {
+                remove_file(path)?;
+                return Err(SignInExpired.into());
+            }
+            // InvalidCode can also mean the user cancelled. Never renew it automatically.
+            (Some(11), "login_denied")
+            | (Some(13), "login_already_delivered")
+            | (Some(16), "login_request_not_found")
+            | (Some(18), "login_code_invalid")
+            | (Some(23), "mfa_step_up_required") => remove_file(path)?,
+            _ => {}
+        }
+    }
+    bail!(detail)
+}
+
+fn platform_binding(row: &Value) -> bool {
+    row["credential_binding"] == "platform"
+        || (row["credential_binding"].is_null()
+            && row["auto_connected"] == true
+            && row["api_key_id"].is_null())
 }
 
 fn usable(row: &Value) -> bool {
@@ -705,22 +894,54 @@ fn usable(row: &Value) -> bool {
     {
         return false;
     }
-    let platform = row["credential_binding"] == "platform"
-        || (row["credential_binding"].is_null()
-            && row["auto_connected"] == true
-            && row["api_key_id"].is_null());
-    if platform {
+    if platform_binding(row) {
         row["platform_key_available"] == true
     } else {
         row["connected"] == true
     }
 }
 
+#[derive(PartialEq)]
+enum Discovery {
+    All,
+    Recommended,
+    Automatic,
+}
+
+fn protocol(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Codex => "openai_responses",
+        Tool::Claude => "anthropic_messages",
+        Tool::Agy => "gemini",
+        Tool::Nyxid => unreachable!(),
+    }
+}
+
+fn includes(values: &Value, value: &str) -> bool {
+    values == value || values.as_array().is_some_and(|items| items.iter().any(|item| item == value))
+}
+
+fn compatible_model(tool: Tool, row: &Value, id: &str) -> bool {
+    let caps = &row["capabilities"];
+    let methods = &row["supportedGenerationMethods"];
+    !id.chars().any(char::is_whitespace)
+        && !id.starts_with('-')
+        && row["availability"] != "unavailable"
+        && row["available"] != false
+        && caps["tools"] != false
+        && (caps["protocols"].is_null() || includes(&caps["protocols"], protocol(tool)))
+        && ["input_modalities", "output_modalities"].iter()
+            .all(|key| caps[*key].is_null() || includes(&caps[*key], "text"))
+        && (tool != Tool::Agy
+            || (!id.contains(['/', '?', '#', ':'])
+                && (methods.is_null() || includes(methods, "generateContent"))))
+}
+
 fn parse_services(
     base: &str,
     t: Tool,
     body: &Value,
-    all: bool,
+    filter: Discovery,
     id: Option<&str>,
 ) -> Result<Vec<Service>> {
     let rows = body["keys"]
@@ -731,17 +952,18 @@ fn parse_services(
     for row in rows.iter().filter(|row| {
         row["id"] != PLATFORM_ID
             && usable(row)
+            && (filter != Discovery::Automatic || !platform_binding(row))
             && (row["service_type"].is_null() || row["service_type"] == "http")
             && id.is_none_or(|id| row["id"] == id)
     }) {
         let inference = &row["inference"];
-        let matches = match t {
-            Tool::Codex => inference["wire_protocol"] == "openai_responses",
-            Tool::Claude => inference["wire_protocol"] == "anthropic_messages",
-            Tool::Agy => row["catalog_service_slug"] == "llm-google-ai",
-            Tool::Nyxid => bail!("Select a model client"),
-        };
-        if !matches && !all {
+        let wire = &inference["wire_protocol"];
+        let protocols = &inference["wire_protocols"];
+        let matches = includes(wire, protocol(t))
+            || includes(protocols, protocol(t))
+            || (t == Tool::Agy && row["catalog_service_slug"] == "llm-google-ai"
+                && (wire.is_null() || wire == "") && protocols.is_null());
+        if !matches && filter != Discovery::All {
             continue;
         }
         let id = field(row, "id")?;
@@ -822,6 +1044,8 @@ mod tests {
         write(&nyx.pending_path(), &pending)?;
         assert!(nyx.resume(Some("original")).unwrap_err().to_string().contains("request changed"));
         let error = nyx.resume_once("original").unwrap_err();
+        assert!(error.to_string().contains("request changed"));
+        let error = nyx.renew("original").err().unwrap();
         assert!(error.to_string().contains("request changed"));
         assert_eq!(
             nyx.pending_challenge()?.unwrap().request_id,
@@ -915,11 +1139,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn rejected_model_list_does_not_invalidate_the_nyxid_session() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+    fn discovery_fixture(dir: &TempDir) -> Result<(Nyx, tiny_http::Server)> {
         let server = tiny_http::Server::http("127.0.0.1:0").map_err(std::io::Error::other)?;
-        let mut nyx = fixture(&dir)?;
+        let mut nyx = fixture(dir)?;
         nyx.base = format!("http://{}", server.server_addr());
         let profile = nyx.profile();
         fs::create_dir_all(&profile)?;
@@ -927,6 +1149,197 @@ mod tests {
         fs::write(profile.join("base_url"), &nyx.base)?;
         fs::write(profile.join("token"), "fixture-key")?;
         fs::set_permissions(profile.join("token"), fs::Permissions::from_mode(0o600))?;
+        Ok((nyx, server))
+    }
+
+    fn discovery_requests(
+        server: &tiny_http::Server,
+        replies: &[(&str, u16, Value)],
+        run: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (path, status, body) in replies {
+                    let req = server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+                    assert_eq!(req.method(), &tiny_http::Method::Get);
+                    assert_eq!(req.url(), *path);
+                    req.respond(tiny_http::Response::from_string(body.to_string())
+                        .with_status_code(*status)).unwrap();
+                }
+            });
+            run()
+        })
+    }
+
+    #[test]
+    fn provider_refresh_tracks_only_the_original_form() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (nyx, server) = discovery_fixture(&dir)?;
+        let path = "/api/v1/connect-links/link";
+        for (status, expected) in [
+            ("pending", LinkStatus::Pending),
+            ("expired", LinkStatus::Expired),
+            ("cancelled", LinkStatus::Cancelled),
+            ("completed", LinkStatus::Completed(Some("z".into()))),
+        ] {
+            let body = json!({"id":"link","status":status,"connected_service":{"id":"z"}});
+            discovery_requests(&server, &[(path, 200, body)], || {
+                assert_eq!(nyx.link_status("link")?, expected);
+                Ok(())
+            })?;
+        }
+        discovery_requests(&server, &[
+            (path, 429, json!({})),
+            (path, 200, json!({"id":"other","status":"completed"})),
+            ("/api/v1/keys", 200, json!([{"id":"a","slug":"other","connected":true,
+                "inference":{"wire_protocol":"openai_responses","model_list":true}}])),
+        ], || {
+            assert!(nyx.link_status("link").unwrap_err().is::<TemporaryReadFailure>());
+            assert!(nyx.link_status("link").is_err());
+            assert!(nyx.automatic_for(Tool::Codex, Some("z"))?.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn automatic_client_uses_one_catalog_and_skips_implicit_billing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (nyx, server) = discovery_fixture(&dir)?;
+        let multi = json!({"id":"work","slug":"work","connected":true,
+            "inference":{"wire_protocol":"openai_responses",
+                "wire_protocols":["openai_responses","anthropic_messages"]}});
+        let google = json!({"id":"g","slug":"g","connected":true,"catalog_service_slug":"llm-google-ai"});
+        let mut platform = multi.clone();
+        platform["credential_binding"] = json!("platform");
+        platform["platform_key_available"] = json!(true);
+        let mut missing = multi.clone();
+        missing["credential_missing"] = json!(true);
+        for (keys, preferred, expected) in [
+            (json!([multi,google]), Tool::Claude, Tool::Claude),
+            (json!([multi]), Tool::Agy, Tool::Codex),
+            (json!([platform,missing,google]), Tool::Codex, Tool::Agy),
+            (json!([platform]), Tool::Claude, Tool::Claude),
+        ] {
+            discovery_requests(&server, &[("/api/v1/keys", 200, keys)], || {
+                assert_eq!(nyx.automatic_client(preferred)?, expected);
+                Ok(())
+            })?;
+        }
+        discovery_requests(&server, &[("/api/v1/keys", 200, json!([platform,missing]))], || {
+            assert_eq!(nyx.automatic(Tool::Codex)?, None);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn automatic_uses_stable_instance_and_model_order_without_saving() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (nyx, server) = discovery_fixture(&dir)?;
+        let row = |id: &str| json!({"id":id,"slug":"shared","connected":true,
+            "inference":{"wire_protocol":"openai_responses","model_list":true}});
+        for (keys, models) in [
+            (json!([row("z"),row("b"),row("a")]), json!(["z",{"id":"b"}])),
+            (json!([row("a"),row("b"),row("z")]), json!([{"id":"b"},"z"])),
+        ] {
+            let mut data = models;
+            data.as_array_mut().unwrap().extend([
+                json!({"id":"a","availability":"unavailable"}),
+                json!({"id":"a","capabilities":{"protocols":["anthropic_messages"]}}),
+                json!({"id":"a","capabilities":{"tools":false}}),
+                json!("--bad"),
+            ]);
+            discovery_requests(&server, &[
+                ("/api/v1/keys", 200, json!({"keys":keys})),
+                ("/api/v1/proxy/s/shared/models?_nyxid_via=a", 403, json!({})),
+                ("/api/v1/proxy/s/shared/models?_nyxid_via=b", 200, json!({"data":data})),
+            ], || {
+                let choice = nyx.automatic(Tool::Codex)?.unwrap();
+                assert_eq!((choice.id.as_str(), choice.model.as_str()), ("b", "b"));
+                assert!(choice.pin_instance);
+                assert!(nyx.settings(Tool::Codex)?.current.is_none());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_keeps_saved_claude_without_a_catalog_or_fails_on_a_changed_connection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (nyx, server) = discovery_fixture(&dir)?;
+        let row = json!({"id":"work","slug":"shared","connected":true,
+            "inference":{"wire_protocol":"anthropic_messages","model_list":false}});
+        let keys = ("/api/v1/keys", 200, json!([row]));
+        discovery_requests(&server, std::slice::from_ref(&keys), || {
+            let error = nyx.automatic(Tool::Claude).unwrap_err();
+            assert!(error.to_string().contains("usable model"));
+            Ok(())
+        })?;
+        let saved = Selection {
+            id: "work".into(), name: "Original label".into(), pin_instance: true,
+            base: nyx.base.clone(), endpoint: format!("{}/api/v1/proxy/s/shared", nyx.base),
+            model: "manual".into(),
+        };
+        nyx.store.select(Tool::Claude, saved.clone())?;
+        let mut other = saved.clone();
+        other.base = "https://other.example".into();
+        nyx.store.select(Tool::Claude, other)?;
+        discovery_requests(&server, &[keys], || {
+            assert_eq!(nyx.automatic(Tool::Claude)?, Some(saved.clone()));
+            Ok(())
+        })?;
+        let mut alternate = row.clone();
+        alternate["id"] = json!("personal");
+        for (field, value) in [
+            ("is_active", json!(false)),
+            ("inference", json!({"wire_protocol":"openai_responses"})),
+            ("slug", json!("different")),
+        ] {
+            let mut changed = row.clone();
+            changed[field] = value;
+            discovery_requests(&server, &[("/api/v1/keys", 200, json!([changed, alternate]))], || {
+                assert!(nyx.automatic(Tool::Claude).unwrap_err().to_string().contains("saved"));
+                assert_eq!(nyx.settings(Tool::Claude)?.current.unwrap().selection, saved);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_uses_google_generation_models_and_only_explicit_platform_choices() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (nyx, server) = discovery_fixture(&dir)?;
+        let keys = json!([{"id":"own","slug":"g","connected":true,"catalog_service_slug":"llm-google-ai"}]);
+        let models = json!({"models":[
+            {"name":"models/a","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/b","supportedGenerationMethods":["generateContent"]}
+        ]});
+        discovery_requests(&server, &[
+            ("/api/v1/keys", 200, keys),
+            ("/api/v1/proxy/s/g/models?_nyxid_via=own", 200, models),
+        ], || {
+            assert_eq!(nyx.automatic(Tool::Agy)?.unwrap().model, "b");
+            Ok(())
+        })?;
+        let saved = Selection {
+            id: PLATFORM_ID.into(), name: "Explicit platform".into(), pin_instance: false,
+            base: nyx.base.clone(), endpoint: platform_endpoint(&nyx.base), model: "nyxid/paid".into(),
+        };
+        nyx.store.select(Tool::Agy, saved.clone())?;
+        let page = json!({"models":[{"id":"nyxid/paid","availability":"request_dependent",
+            "capabilities":{"tools":true,"protocols":["openai_chat"],
+                "input_modalities":["text"],"output_modalities":["text"]}}]});
+        discovery_requests(&server, &[("/api/v1/llm/models", 200, page)], || {
+            assert_eq!(nyx.automatic(Tool::Agy)?, Some(saved));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn rejected_model_list_does_not_invalidate_the_nyxid_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (nyx, server) = discovery_fixture(&dir)?;
         let mut service = Service {
             id: "work".into(),
             name: "Work".into(),
@@ -983,7 +1396,7 @@ mod tests {
         second["platform_key_available"] = json!(true);
         second["proxy_url"] = json!("https://nyx.example/api/v1/proxy/personal/{path}");
         rows.push(second);
-        let matches = parse_services(base, Tool::Codex, &json!({"keys":rows}), false, None)?;
+        let matches = parse_services(base, Tool::Codex, &json!({"keys":rows}), Discovery::Recommended, None)?;
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].name, "Work · OpenAI");
         assert_eq!(
@@ -993,7 +1406,7 @@ mod tests {
         assert!(matches[0].model_list);
         let mut bad = service;
         bad["proxy_url"] = json!("https://other.example/api/v1/proxy/work/{path}");
-        assert!(parse_services(base, Tool::Codex, &json!([bad]), false, None).is_err());
+        assert!(parse_services(base, Tool::Codex, &json!([bad]), Discovery::Recommended, None).is_err());
         Ok(())
     }
 
@@ -1007,14 +1420,23 @@ mod tests {
             code: "ABCD-1234".into(),
             url: "https://nyx.example/login".into(),
         };
-        for (exit, code, retained) in [
-            (10, "login_pending", true),
-            (14, "login_rate_limited", true),
-            (19, "login_unavailable", true),
-            (21, "login_storage_failed", true),
-            (11, "login_denied", false),
-            (12, "login_expired", false),
-            (11, "unrecognized", true),
+        for (exit, code, retained, retry, renew) in [
+            (10, "login_pending", true, true, false),
+            (14, "login_rate_limited", true, true, false),
+            (15, "login_resume_busy", true, true, false),
+            (19, "login_unavailable", true, true, false),
+            (17, "login_destination_mismatch", true, false, false),
+            (21, "login_storage_failed", true, false, false),
+            (11, "login_denied", false, false, false),
+            (12, "login_expired", false, false, true),
+            (13, "login_already_delivered", false, false, false),
+            (16, "login_request_not_found", false, false, false),
+            (18, "login_code_invalid", false, false, false),
+            (23, "mfa_step_up_required", false, false, false),
+            (11, "login_expired", true, false, false),
+            (12, "login_pending", true, false, false),
+            (0, "login_expired", true, false, false),
+            (11, "unrecognized", true, false, false),
         ] {
             write(&nyx.pending_path(), &challenge)?;
             let output = Output {
@@ -1022,7 +1444,12 @@ mod tests {
                 stdout: serde_json::to_vec(&json!({"error":{"code":code}}))?,
                 stderr: vec![],
             };
-            assert!(nyx.finish_resume(&output).is_err());
+            let error = nyx.finish_resume(&output).unwrap_err();
+            assert_eq!(error.is::<SignInPending>(), retry, "{exit} {code}");
+            assert_eq!(error.is::<SignInExpired>(), renew, "{exit} {code}");
+            if retry || renew {
+                assert!(error.to_string().contains(code), "{error}");
+            }
             let stored = read::<Challenge>(&nyx.pending_path())?;
             assert_eq!(
                 stored.map(|c| c.request_id),

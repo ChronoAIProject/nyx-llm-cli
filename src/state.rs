@@ -167,6 +167,21 @@ impl Store {
     pub fn select(&self, t: Tool, value: Selection) -> Result<()> {
         let _lock = self.settings_lock(t)?;
         let mut state = self.settings(t)?;
+        self.save_selection(t, &mut state, value)
+    }
+    // Discovery can race an explicit choice in another terminal.
+    pub fn select_initial(&self, t: Tool, value: Selection) -> Result<()> {
+        let _lock = self.settings_lock(t)?;
+        let mut state = self.settings(t)?;
+        if let Some(saved) = state.current.iter().chain(&state.history)
+            .find(|r| r.selection.base == value.base)
+        {
+            ensure!(saved.selection == value, "The model changed in another terminal. Restart to use it.");
+            return Ok(());
+        }
+        self.save_selection(t, &mut state, value)
+    }
+    fn save_selection(&self, t: Tool, state: &mut Settings, value: Selection) -> Result<()> {
         if state.current.as_ref().is_some_and(|r| r.selection == value) {
             return Ok(());
         }
@@ -186,7 +201,7 @@ impl Store {
         if let Some(old) = state.current.replace(revision) {
             state.history.insert(0, old)
         }
-        self.save(t, &state)
+        self.save(t, state)
     }
     pub fn restore(&self, t: Tool, base: &str, id: &str) -> Result<()> {
         let _lock = self.settings_lock(t)?;
@@ -228,6 +243,8 @@ mod tests {
         };
         store.select(t, first.clone())?;
         let id = store.settings(t)?.current.unwrap().snapshot_id;
+        store.select_initial(t, first.clone())?;
+        assert!(store.select_initial(t, Selection { model: "other".into(), ..first.clone() }).is_err());
         store.select(t, first.clone())?;
         assert!(store.settings(t)?.history.is_empty());
         store.select(
