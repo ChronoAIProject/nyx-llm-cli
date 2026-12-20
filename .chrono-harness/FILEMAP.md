@@ -15,8 +15,8 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | src/state.rs | 私有数据，用户选择与更新策略 | 原子写入、锁、历史和恢复 | 离线状态及并发边界 |
 | src/launch.rs | 客户端启动，当前选择、原生档案、argv 和全局命令 | Codex 的 Responses 配置，Claude 及 agy 会话期网络适配 | 离线转发检查，联网厂商请求 |
 | src/platform.rs | 本仓平台适配，agy 的 Gemini 请求、已选模型和 NyxID Chat 响应 | src/launch.rs 在显式平台选择下转换文本及工具对话，依赖 serde_json 与 ureq | Docker 离线协议验收，成本随消息大小变化 |
-| nyx-llm | Docker 启动器，仓库和 Docker 引擎 | 宿主启动 Rust 应用，命名卷保存 HOME 和工作目录 | 镜像启动 |
-| Nyx LLM.command | macOS 双击入口 | 委托同目录的启动器 | Docker 应用与原生终端交互分别核实 |
+| dev-docker | Docker 开发启动器，仓库和 Docker 引擎 | 宿主启动 Rust 应用，命名卷保存 HOME 和工作目录 | 镜像启动 |
+| Dev Docker.command | macOS 双击开发入口 | 将参数转交同目录的 dev-docker | Docker 应用与原生终端交互分别核实 |
 | Dockerfile | 构建、运行和验收镜像 | Docker 宿主，根据目标复制锁定候选及对应验收程序 | 两个 Docker 入口 |
 | .dockerignore | 镜像输入白名单 | Docker 客户端只传构建源码和验收文件 | 镜像构建 |
 | scripts/docker-test.sh | 本仓离线验收入口，候选树和 Docker | 构建 offline 目标，在普通用户、禁网、只读根与临时 HOME 下执行 | 退出 0 为通过，非 0 保留原错 |

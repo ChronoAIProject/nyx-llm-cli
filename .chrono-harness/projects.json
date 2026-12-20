@@ -11,14 +11,14 @@
     {
       "id": "launcher",
       "language": "sh",
-      "path": "nyx-llm",
+      "path": "dev-docker",
       "test_script": "offline-tests",
       "actions": {
         "launch": {
-          "operation": "run.nyx-llm",
+          "operation": "run.dev-docker",
           "tool": "sh",
           "argv": [
-            "nyx-llm"
+            "dev-docker"
           ]
         }
       }
