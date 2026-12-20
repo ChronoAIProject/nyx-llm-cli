@@ -319,6 +319,7 @@ impl Store {
             .arg("--version")
             .current_dir(home)
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .status()?;
         ensure!(status.success(), "The new version could not start");
 

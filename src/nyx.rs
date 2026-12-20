@@ -27,6 +27,33 @@ impl std::fmt::Display for SignInRejected {
 }
 impl std::error::Error for SignInRejected {}
 
+#[derive(Debug)]
+pub struct SignInRequired;
+
+impl std::fmt::Display for SignInRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No saved NyxID sign-in for this deployment")
+    }
+}
+
+impl std::error::Error for SignInRequired {}
+
+pub fn using_env_token() -> bool {
+    env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty())
+}
+
+pub fn needs_sign_in(error: &anyhow::Error) -> bool {
+    error.is::<SignInRequired>() || (error.is::<SignInRejected>() && !using_env_token())
+}
+
+fn credential_error(error: std::io::Error) -> anyhow::Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        SignInRequired.into()
+    } else {
+        anyhow::Error::new(error).context("Could not read the NyxID app profile")
+    }
+}
+
 const DEFAULT_BASE: &str = "https://nyx-api.chrono-ai.fun";
 const PROFILE: &str = "nyx-llm";
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -292,15 +319,15 @@ impl Nyx {
         Ok(challenge)
     }
 
-    pub fn resume(&self) -> Result<()> {
-        self.resume_with(None)
+    pub fn resume(&self, displayed: Option<&str>) -> Result<()> {
+        self.resume_with(displayed, false)
     }
 
     pub fn resume_once(&self, displayed: &str) -> Result<()> {
-        self.resume_with(Some(displayed))
+        self.resume_with(Some(displayed), true)
     }
 
-    fn resume_with(&self, displayed: Option<&str>) -> Result<()> {
+    fn resume_with(&self, displayed: Option<&str>, once: bool) -> Result<()> {
         let _lock = self.store.lock(Tool::Nyxid)?;
         let pending: Challenge =
             read(&self.pending_path())?.context("No device sign-in is pending. Start a new sign-in")?;
@@ -310,6 +337,8 @@ impl Nyx {
                 pending.request_id == id,
                 "The sign-in request changed. Reopen the pending request"
             );
+        }
+        if once {
             args.push("--once");
         }
         let output = self.cli(&args)?;
@@ -384,30 +413,27 @@ impl Nyx {
 
     fn managed_token(&self) -> Result<String> {
         let profile = self.profile();
+        let auth_kind = fs::read_to_string(profile.join("auth_kind")).map_err(credential_error)?;
         ensure!(
-            fs::read_to_string(profile.join("auth_kind"))
-                .context("Sign in to NyxID with this app first")?
-                .trim()
-                == "agent_key",
+            auth_kind.trim() == "agent_key",
             "This operation requires an Agent Key authorized for this app"
         );
-        let base =
-            fs::read_to_string(profile.join("base_url")).context("The NyxID profile is missing its deployment URL")?;
+        let base = fs::read_to_string(profile.join("base_url"))
+            .map_err(credential_error)
+            .context("The NyxID profile is missing its deployment URL")?;
         ensure!(
             canonical_base(base.trim())? == self.base,
             "The NyxID profile belongs to a different deployment"
         );
         let file = profile.join("token");
-        let meta = file
-            .symlink_metadata()
-            .context("The Agent Key for this app is missing. Sign in again")?;
+        let meta = file.symlink_metadata().map_err(credential_error)?;
         ensure!(
             meta.is_file()
                 && meta.permissions().mode() & 0o077 == 0
-                && file.canonicalize()? == file,
+                && file.canonicalize().map_err(credential_error)? == file,
             "NyxID credentials must be stored in a private regular file owned by this app"
         );
-        let token = fs::read_to_string(file)?;
+        let token = fs::read_to_string(file).map_err(credential_error)?;
         checked_token(token.trim())
     }
 
@@ -794,6 +820,7 @@ mod tests {
             code: "B-222".into(),
         };
         write(&nyx.pending_path(), &pending)?;
+        assert!(nyx.resume(Some("original")).unwrap_err().to_string().contains("request changed"));
         let error = nyx.resume_once("original").unwrap_err();
         assert!(error.to_string().contains("request changed"));
         assert_eq!(

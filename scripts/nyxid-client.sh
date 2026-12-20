@@ -34,9 +34,11 @@ if [ "${1-}" = --codex ]; then
 fi
 nyx-llm logout --yes > /tmp/logout
 grep -Fqx "Signed out of NyxID for this app." /tmp/logout
-if nyx-llm services codex >/tmp/after-logout 2>/tmp/logout-error; then
-    echo 'Connection remained available after sign-out' >&2
+status=0
+nyx-llm services codex </dev/null >/tmp/after-logout 2>/tmp/logout-error || status=$?
+if [ "$status" -ne 1 ] || [ -s /tmp/after-logout ] ||
+    ! grep -Fq 'nyx-llm login' /tmp/logout-error || grep -Fiq 'os error' /tmp/logout-error; then
+    echo "Expected a non-interactive login hint after sign-out (status=$status)" >&2
     exit 1
 fi
-grep -Fq "Sign in to NyxID with this app first" /tmp/logout-error
 echo 'Device sign-in, resume and sign-out passed'

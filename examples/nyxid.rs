@@ -4,6 +4,8 @@ use rand::{Rng, distributions::Alphanumeric};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
+    os::fd::FromRawFd,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -120,6 +122,59 @@ fn account(name: &str) -> Value {
         .map(char::from)
         .collect();
     json!({"email":format!("{name}@example.test"),"password":password,"client":"cli"})
+}
+
+fn device_code(input: impl io::BufRead) -> Result<String> {
+    let mut saw_url = false;
+    for line in input.lines() {
+        let line = line?;
+        if let Some(url) = line.strip_prefix("Sign-in URL: ") {
+            saw_url = Url::parse(url).is_ok_and(|u| u.has_host());
+        } else if let Some(code) = line.strip_prefix("Device code: ") {
+            ensure!(saw_url && !code.is_empty(), "Incomplete sign-in prompt");
+            return Ok(code.to_owned());
+        }
+    }
+    anyhow::bail!("Missing device code")
+}
+
+fn interactive_services(id: &str, approve: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let (mut master, mut slave) = (-1, -1);
+    // As in tests/terminal.rs, openpty gives us two distinct owned descriptors.
+    let size = libc::winsize { ws_row: 30, ws_col: 110, ws_xpixel: 0, ws_ypixel: 0 };
+    ensure!(
+        unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &size)
+        } == 0,
+        "Could not open the sign-in terminal"
+    );
+    let master = unsafe { fs::File::from_raw_fd(master) };
+    let slave = unsafe { fs::File::from_raw_fd(slave) };
+    let child = Command::new("timeout")
+        .args(["-k", "5s", "60s", "nyx-llm", "services", "codex"])
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", env::var_os("PATH").context("Missing client PATH")?)
+        .env("NYXID_BASE_URL", env::var("NYXID_BASE_URL")?)
+        .stdin(slave.try_clone()?)
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    // Keep the terminal open during blocking resume. Reap the command even on approval failure.
+    let approval = device_code(io::BufReader::new(&master)).and_then(|code| approve(&code));
+    let output = child.wait_with_output()?;
+    approval.with_context(|| format!("Interactive approval failed (services {})", output.status))?;
+    ensure!(output.status.success(), "Interactive services failed ({})", output.status);
+    let stdout = std::str::from_utf8(&output.stdout)?;
+    let mut rows = stdout.lines();
+    ensure!(
+        rows.next().and_then(|row| row.split_once('\t')).is_some_and(|(key, _)| key == id)
+            && rows.next().is_none(),
+        "Expected only the approved connection on services stdout"
+    );
+    println!("Interactive services codex resumed after device approval");
+    Ok(())
 }
 
 fn verify(agent: &ureq::Agent, token: &str, id: &str) -> Result<()> {
@@ -253,22 +308,25 @@ fn main() -> Result<()> {
             json!({"default_request_headers":p.headers}),
         )?;
     }
-    let grant = post(
+    let grant_for = |name: &str| post(
         "api-keys",
         jwt,
-        json!({"name":"nyx-llm","scopes":"proxy","allowed_service_ids":[id],
+        json!({"name":name,"scopes":"proxy","allowed_service_ids":[id],
         "allow_all_services":false,"allow_all_nodes":false,"allow_auto_connected_services":false}),
-    )?;
+    );
+    let approve = |grant: &Value, code: &str| -> Result<()> {
+        let decision = post("auth/agent-key/approve", jwt, json!({
+            "user_code":code,
+            "selection":{"kind":"existing","api_key_id":field(grant, "id")?}
+        }))?;
+        ensure!(decision["ok"] == true, "Local device approval failed");
+        Ok(())
+    };
+    let grant = grant_for("nyx-llm")?;
     let token = field(&grant, "full_key")?;
     verify(&http, token, id)?;
-    let login = fs::read_to_string("/tmp/sign-in")?;
-    let code = login.lines().find_map(|line| line.strip_prefix("Device code: "))
-        .filter(|s| !s.is_empty()).context("Missing device code")?;
-    let decision = post("auth/agent-key/approve", jwt, json!({
-        "user_code":code,
-        "selection":{"kind":"existing","api_key_id":field(&grant, "id")?}
-    }))?;
-    ensure!(decision["ok"] == true, "Local device approval failed");
+    let code = device_code(io::BufReader::new(fs::File::open("/tmp/sign-in")?))?;
+    approve(&grant, &code)?;
     let denied = http
         .get("http://127.0.0.1:3001/api/v1/keys")
         .set("Authorization", "Bearer invalid")
@@ -280,6 +338,11 @@ fn main() -> Result<()> {
     verify(&http, token, id)?;
     println!("NyxID service scope, invalid credential and recovery passed");
     measure(&http, token, id)?;
+    let interactive = grant_for("nyx-llm-interactive")?;
+    interactive_services(id, |next| {
+        ensure!(next != code, "Interactive login reused the explicit device code");
+        approve(&interactive, next)
+    })?;
     fs::write("/tmp/model", p.model)?;
     fs::write("/tmp/connection", id)?;
     Ok(())
@@ -288,6 +351,14 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_prompt_requires_a_url_and_code_before_resume() {
+        let prompt = "Sign-in URL: https://example.test/login\r\nDevice code: ABCD-1234\r\n";
+        assert_eq!(device_code(prompt.as_bytes()).unwrap(), "ABCD-1234");
+        assert!(device_code("Device code: ABCD-1234\n".as_bytes()).is_err());
+        assert!(device_code("Sign-in URL: https://example.test\nDevice code: \n".as_bytes()).is_err());
+    }
+
     const CONFIG: &str = r#"
 model = "selected"
 model_provider = "work"

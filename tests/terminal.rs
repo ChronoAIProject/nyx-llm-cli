@@ -7,7 +7,7 @@ use std::{
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd},
     process::{Child, Command},
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -19,6 +19,7 @@ struct Fixture {
     server: Arc<Server>,
     worker: Option<thread::JoinHandle<()>>,
     base: String,
+    requests: Arc<Mutex<Vec<String>>>,
 }
 impl Fixture {
     fn start() -> Result<Self> {
@@ -39,12 +40,17 @@ impl Fixture {
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
         let base = format!("http://{}", server.server_addr());
         let srv = server.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let observed = requests.clone();
         let worker = thread::spawn(move || {
             for mut req in srv.incoming_requests() {
-                let auth = req.headers().iter().any(|h| {
-                    h.field.equiv("authorization") && h.value.as_str() == "Bearer test-token"
-                });
-                let (status, body) = if !auth {
+                observed.lock().unwrap().push(req.url().to_owned());
+                let auth = req.headers().iter()
+                    .find(|h| h.field.equiv("authorization"))
+                    .map(|h| h.value.as_str());
+                let (status, body) = if auth == Some("Bearer restricted-key") {
+                    (403, json!({}))
+                } else if auth != Some("Bearer test-token") {
                     (401, json!({}))
                 } else {
                     match req.url() {
@@ -100,13 +106,17 @@ impl Fixture {
             server,
             worker: Some(worker),
             base,
+            requests,
         })
     }
-    fn signed_in_account(&self) -> Result<std::path::PathBuf> {
+    fn account(&self) -> std::path::PathBuf {
         use sha2::{Digest, Sha256};
+        self.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
+            .join(format!("{:x}", Sha256::digest(self.base.as_bytes())))
+    }
+    fn signed_in_account(&self) -> Result<std::path::PathBuf> {
         use std::os::unix::fs::PermissionsExt;
-        let account = self.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
-            .join(format!("{:x}", Sha256::digest(self.base.as_bytes())));
+        let account = self.account();
         let profile = account.join(".nyxid/profiles/nyx-llm");
         fs::create_dir_all(&profile)?;
         fs::write(profile.join("auth_kind"), "agent_key")?;
@@ -428,7 +438,7 @@ struct Pty {
     child: Child,
 }
 impl Pty {
-    fn start(mut cmd: Command) -> Result<Self> {
+    fn pair() -> Result<(File, File)> {
         let (mut master, mut slave) = (-1, -1);
         let size = libc::winsize {
             ws_row: 30,
@@ -451,6 +461,10 @@ impl Pty {
         );
         let master = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
+        Ok((master, slave))
+    }
+    fn start(mut cmd: Command) -> Result<Self> {
+        let (master, slave) = Self::pair()?;
         cmd.stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
             .stderr(slave.try_clone()?);
@@ -460,6 +474,28 @@ impl Pty {
             slave,
             child,
         })
+    }
+    // Keep stdout pipeable while stdin and stderr use the same terminal.
+    fn cli(mut cmd: Command, args: &[&str], exit: i32) -> Result<(String, String)> {
+        let (mut master, slave) = Self::pair()?;
+        let child = cmd.args(args)
+            .stdin(slave.try_clone()?)
+            .stderr(slave)
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        drop(cmd);
+        let mut errors = Vec::new();
+        // Linux reports EIO when the last slave closes. Other systems return EOF.
+        if let Err(err) = master.read_to_end(&mut errors)
+            && err.raw_os_error() != Some(libc::EIO)
+        {
+            return Err(err.into());
+        }
+        let output = child.wait_with_output()?;
+        let stdout = String::from_utf8(output.stdout)?;
+        let stderr = String::from_utf8(errors)?.replace("\r\n", "\n");
+        assert_eq!(output.status.code(), Some(exit), "{args:?} {stdout} {stderr}");
+        Ok((stdout, stderr))
     }
     fn expect(&mut self, text: &str) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -834,6 +870,8 @@ fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
 
 #[test]
 fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let fixture = Fixture::start()?;
     for (tool, slug) in [
         ("codex", "llm-openai"),
@@ -848,9 +886,20 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
         );
         assert_eq!(fixture.call(&["connect", tool])?.trim(), format!("https://nyx.example/connect/{slug}"));
     }
-    let dir = tempfile::tempdir()?;
+    let root = fixture.home.path();
+    let opener = root.join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    fs::write(&opener, r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/links"
+test ! -f "$HOME/fail-open"
+"#)?;
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o700))?;
+    fs::write(root.join("fail-open"), "")?;
+    let link = "https://nyx.example/connect/llm-openai\n";
+    let creations = || fixture.requests.lock().unwrap().iter()
+        .filter(|path| path.as_str() == "/api/v1/connect-links").count();
+    let before = creations();
     let mut command = fixture.command();
-    command.env("NYX_LLM_BROWSER_DIR", dir.path());
+    command.env("PATH", root);
     let mut terminal = Pty::start(command)?;
     terminal.expect("NyxID")?;
     terminal.send(b"\x1b[B\r")?;
@@ -860,36 +909,24 @@ fn choosing_provider_opens_one_prefilled_form_and_resumes_after_host_handoff() -
     terminal.send(b"\x1b[F\r")?;
     terminal.expect("llm.aelf.dev")?;
     terminal.send(b"\r")?;
-    terminal.expect("\x1b[?1049l")?;
-    assert_eq!(terminal.child.wait()?.code(), Some(79));
-    assert_eq!(fs::read_to_string(dir.path().join("tool"))?, "codex");
-    assert_eq!(
-        fs::read_to_string(dir.path().join("url"))?,
-        "https://nyx.example/connect/llm-openai"
-    );
-    let mut resumed = fixture.command();
-    resumed
-        .env("NYX_LLM_BROWSER_DIR", dir.path())
-        .env("NYX_LLM_BROWSER_RESULT", "failed");
-    let mut terminal = Pty::start(resumed)?;
     terminal.expect("Could not open the browser")?;
-    assert!(!dir.path().join("url").exists());
+    assert_eq!(fs::read_to_string(root.join("links"))?, link);
+    assert_eq!(creations(), before + 1);
+    fs::remove_file(root.join("fail-open"))?;
     terminal.send(b"\r")?;
     terminal.expect("My Work")?;
     // Try the alternate list, then the official endpoint in the provider picker.
     terminal.send(b"\x1b[F\x1b[A\r")?;
     terminal.expect("My Work")?;
     terminal.send(b"\x1b[F\r\x1b[F\r")?;
+    terminal.expect("Requested")?;
+    assert_eq!(fs::read_to_string(root.join("links"))?, link.repeat(2));
+    assert_eq!(creations(), before + 2);
+    terminal.send(b"\x1b[B\rq")?;
     terminal.expect("\x1b[?1049l")?;
-    assert_eq!(terminal.child.wait()?.code(), Some(79));
-    let mut resumed = fixture.command();
-    resumed.env("NYX_LLM_BROWSER_DIR", dir.path()).env("NYX_LLM_BROWSER_RESULT", "opened");
-    let mut terminal = Pty::start(resumed)?;
-    terminal.expect("Requested the page")?;
-    terminal.send(b"\x1b[B\r")?;
-    terminal.expect("\x1b[?1049l")?;
-    assert_eq!(terminal.child.wait()?.code(), Some(79));
-    assert_eq!(fs::read_to_string(dir.path().join("url"))?, "https://nyx.example/connect/llm-openai");
+    assert!(terminal.child.wait()?.success());
+    assert_eq!(fs::read_to_string(root.join("links"))?, link.repeat(3));
+    assert_eq!(creations(), before + 2);
     Ok(())
 }
 
@@ -1064,16 +1101,8 @@ fn keyboard_backs_up_imports_applies_and_restores_a_global_profile() -> Result<(
 
 #[test]
 fn device_authorization_returns_to_the_original_request_after_host_browser_handoff() -> Result<()> {
-    use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
 
-    let fixture = Fixture::start()?;
-    let bin = fixture.home.path().join("bin");
-    fs::create_dir(&bin)?;
-    let account = fixture.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
-        .join(format!("{:x}", Sha256::digest(fixture.base.as_bytes())));
-    fs::create_dir_all(&account)?;
-    let pending = account.join("pending.json");
     let id = "2c7e3f58-1d39-4e38-a453-7284a47601fc";
     let code = "NYX-1234";
     let url = "https://nyx.example/device?user_code=NYX-1234";
@@ -1081,72 +1110,86 @@ fn device_authorization_returns_to_the_original_request_after_host_browser_hando
     let issued = json!({"verification_uri": manual,
         "verification_uri_complete": url, "user_code": code, "request_id": id});
     let approved = json!({"status":"authenticated","auth":{"auth_kind":"agent_key"},"profile":"nyx-llm"});
-    fs::write(bin.join("nyxid"), format!(
-        "#!/bin/sh\nif [ \"$2\" = resume ]; then echo '{approved}'; else echo '{issued}'; fi\n"
-    ))?;
-    fs::set_permissions(bin.join("nyxid"), fs::Permissions::from_mode(0o755))?;
-    let record = serde_json::to_vec(&json!({"request_id":id, "url":url, "code":code}))?;
-    let current_record = serde_json::to_vec(&json!({"request_id":id, "url":url, "code":code, "manual_url":manual}))?;
-    let handoff = tempfile::tempdir()?;
-    let command = || {
-        let mut command = fixture.command();
-        command.env("PATH", &bin).env_remove("NYXID_TOKEN").env("NYX_LLM_BROWSER_DIR", handoff.path());
-        command
-    };
-    for (browser_result, changed) in [("opened", false), ("failed", false), ("opened", true)] {
-        let expected_record = if browser_result == "failed" || changed {
-            // Requests saved by an earlier version have only the original link.
-            fs::write(&pending, &record)?;
-            &record
+    for case in ["approve", "failed", "replaced", "missing"] {
+        let fixture = Fixture::start()?;
+        let bin = fixture.home.path();
+        let pending = fixture.account().join("pending.json");
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        fs::write(bin.join(opener), format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$HOME/links\"\nexit {}\n",
+            i32::from(case == "failed")
+        ))?;
+        fs::write(bin.join("nyxid"), format!(r#"#!/bin/sh
+printf '%s\n' "$*" >> "$PATH/calls"
+if [ "$2" = resume ]; then echo '{approved}'; else echo '{issued}'; fi
+"#))?;
+        for tool in [opener, "nyxid"] {
+            fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o700))?;
+        }
+        let mut record = json!({"request_id":id, "url":url, "code":code});
+        if case == "approve" {
+            record["manual_url"] = json!(manual);
         } else {
-            &current_record
-        };
-        let mut terminal = Pty::start(command())?;
+            // Requests saved by an earlier version have only the original link.
+            fs::create_dir_all(fixture.account())?;
+            fs::write(&pending, serde_json::to_vec(&record)?)?;
+        }
+
+        let mut terminal = Pty::start(fixture.managed_command())?;
         terminal.expect("NyxID")?;
         terminal.send(b"\r\r")?;
-        terminal.expect("\x1b[?1049l")?;
-        assert_eq!(terminal.child.wait()?.code(), Some(79));
-        assert_eq!(fs::read_to_string(handoff.path().join("url"))?, url);
-        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(expected_record)?);
-        if changed {
-            fs::remove_file(&pending)?;
-        }
-        let mut resumed = command();
-        resumed.env("NYX_LLM_BROWSER_RESULT", browser_result);
-        let mut terminal = Pty::start(resumed)?;
-        if changed {
-            terminal.expect("no longer pending")?;
-            assert!(!pending.exists());
-        } else {
-            terminal.expect(code)?;
-            if browser_result == "opened" {
-                let cli = command().args(["login", "--no-wait"]).output()?;
+        terminal.expect(if case == "failed" { "Could not open the browser" } else { "Approve access" })?;
+        assert_eq!(fs::read_to_string(bin.join("links"))?, format!("{url}\n"));
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, record);
+
+        match case {
+            "approve" => {
+                let cli = fixture.managed_command().args(["login", "--no-wait"]).output()?;
                 assert!(cli.status.success());
                 let printed = String::from_utf8(cli.stdout)?;
                 assert!(printed.contains(&format!("If the link fails, enter the code at {manual}")));
                 terminal.send(b"\x1b[H\x1b[B\x1b[B\r")?;
-                terminal.expect("\x1b[?1049l")?;
-                assert_eq!(terminal.child.wait()?.code(), Some(79));
-                assert_eq!(fs::read_to_string(handoff.path().join("url"))?, manual);
-                assert_eq!(fs::read_to_string(handoff.path().join("request"))?, id);
-                let mut resumed = command();
-                resumed.env("NYX_LLM_BROWSER_RESULT", "opened");
-                terminal = Pty::start(resumed)?;
-                terminal.expect(code)?;
-                // Approval creates an app-specific profile; Continue completes that original request.
+                terminal.expect("access in your")?;
+                assert_eq!(fs::read_to_string(bin.join("links"))?, format!("{url}\n{manual}\n"));
+                assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, record);
                 fixture.signed_in_account()?;
                 terminal.send(b"\x1b[H\r")?;
                 terminal.expect("Signed in")?;
+                let calls = fs::read_to_string(bin.join("calls"))?;
+                let mut lines = calls.lines();
+                assert!(lines.next().unwrap().starts_with("login --agent-key "));
+                let resume = lines.next().unwrap();
+                assert!(resume.starts_with(&format!("login resume {id} ")));
+                assert!(resume.split_whitespace().any(|arg| arg == "--once"));
+                assert_eq!(lines.next(), None, "{calls}");
                 assert!(!pending.exists());
-            } else {
+            }
+            "failed" => {
                 terminal.send(b"\x1b[F\r")?;
                 terminal.expect("█▀▀▀▀▀█")?;
                 terminal.send(b"\x1b")?;
                 terminal.expect(code)?;
-                assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, serde_json::from_slice::<Value>(expected_record)?);
+                assert_eq!(serde_json::from_slice::<Value>(&fs::read(&pending)?)?, record);
             }
+            "replaced" => {
+                record["request_id"] = json!("b5a69b84-3949-4768-ada8-843637afc2af");
+                let replacement = serde_json::to_vec(&record)?;
+                fs::write(&pending, &replacement)?;
+                terminal.send(b"\r")?;
+                terminal.expect("request changed")?;
+                assert_eq!(fs::read(&pending)?, replacement);
+            }
+            "missing" => {
+                fs::remove_file(&pending)?;
+                terminal.send(b"\r")?;
+                terminal.expect("No device sign-in is pending")?;
+                assert!(!pending.exists());
+            }
+            _ => unreachable!(),
         }
-        assert!(!handoff.path().join("url").exists());
+        if case != "approve" {
+            assert!(!bin.join("calls").exists());
+        }
         terminal.send(b"q")?;
         terminal.expect("\x1b[?1049l")?;
         assert!(terminal.child.wait()?.success());
@@ -1371,61 +1414,280 @@ fn keyboard_checks_account_and_switches_servers_with_explicit_confirmation() -> 
     Ok(())
 }
 
+const SIGN_IN_URL: &str = "https://nyx.example/approve?user_code=UX-TEST";
+const SELECT_MODEL: &[&str] = &["configure", "codex", "--service", "work", "--model", "sample-a"];
+
+impl Fixture {
+    fn with_login(issued_key: &str) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Self::start()?;
+        let root = f.home.path();
+        // Leave the profile empty until the mock CLI delivers the grant.
+        fs::create_dir_all(f.account().join(".nyxid/profiles/nyx-llm"))?;
+        let issued = json!({"verification_uri":"https://nyx.example/approve",
+            "verification_uri_complete":SIGN_IN_URL, "request_id":"abcdef12",
+            "user_code":"UX-TEST", "device_code":"private-polling-code"});
+        let approved = json!({"status":"authenticated","auth":{"auth_kind":"agent_key"},"profile":"nyx-llm"});
+        fs::write(root.join("nyxid"), format!(r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$PATH/events"
+if [ "$2" = resume ]; then
+    umask 077
+    p="$HOME/.nyxid/profiles/nyx-llm"
+    echo agent_key > "$p/auth_kind"
+    echo '{}' > "$p/base_url"
+    echo '{issued_key}' > "$p/token"
+    echo '{approved}'
+else
+    set -C
+    : > "$PATH/issued"
+    echo '{issued}'
+fi
+"#, f.base))?;
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        fs::write(root.join(opener), "#!/bin/sh\nprintf 'open %s\\n' \"$1\" >> \"$PATH/events\"\n")?;
+        fs::write(root.join("codex"), r#"#!/bin/sh
+printf 'client %s\n' "$PWD" >> "$PATH/events"
+printf 'client output\n'
+exit 17
+"#)?;
+        for tool in ["nyxid", opener, "codex"] {
+            fs::set_permissions(root.join(tool), fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(f)
+    }
+
+    fn managed_command(&self) -> Command {
+        let mut cmd = self.command();
+        cmd.env_remove("NYXID_TOKEN").env("PATH", self.home.path()).current_dir(self.home.path());
+        cmd
+    }
+
+    fn check_login(&self, once: bool, client_dir: Option<&std::path::Path>) -> Result<()> {
+        let events = fs::read_to_string(self.home.path().join("events"))?;
+        let mut lines = events.lines();
+        let issue = lines.next().unwrap();
+        assert!(issue.starts_with("login --agent-key ") && issue.contains("--no-wait"), "{events}");
+        if !once {
+            assert_eq!(lines.next().unwrap(), format!("open {SIGN_IN_URL}"));
+        }
+        let resume = lines.next().unwrap();
+        assert!(resume.starts_with("login resume abcdef12 "), "{events}");
+        assert_eq!(resume.split_whitespace().any(|arg| arg == "--once"), once);
+        if let Some(dir) = client_dir {
+            assert_eq!(lines.next().unwrap(), format!("client {}", dir.canonicalize()?.display()));
+        }
+        assert_eq!(lines.next(), None, "{events}");
+        assert!(!self.account().join("pending.json").exists());
+        Ok(())
+    }
+}
+
+fn check_cli_prompt(stdout: &str, stderr: &str) {
+    let prompt = format!("Sign-in URL: {SIGN_IN_URL}\nDevice code: UX-TEST");
+    assert_eq!(stderr.matches(&prompt).count(), 1, "{stderr}");
+    assert!(!stdout.contains("UX-TEST"));
+    for secret in ["abcdef12", "private-polling-code", "test-token", "revoked-fixture-key"] {
+        assert!(!stdout.contains(secret) && !stderr.contains(secret));
+    }
+}
+
 #[test]
-fn account_status_rejects_a_revoked_key_and_keeps_a_way_to_sign_in() -> Result<()> {
-    let fixture = Fixture::start()?;
-    let account = fixture.signed_in_account()?;
-    let token = account.join(".nyxid/profiles/nyx-llm/token");
-    fs::write(&token, "revoked-fixture-key")?;
+fn interactive_cli_signs_in_and_continues_the_requested_operation_once() -> Result<()> {
+    for (args, expected, path) in [
+        (&["services", "codex"][..], "work\tMy Work", "/api/v1/keys"),
+        (&["models", "codex", "--service", "work"][..], "sample-b", "/api/v1/proxy/s/shared/models?_nyxid_via=work"),
+        (SELECT_MODEL, "Selected My Work (work) / sample-a", "/api/v1/keys"),
+        (&["connect", "codex"][..], "https://nyx.example/connect/llm-openai", "/api/v1/connect-links"),
+    ] {
+        let f = Fixture::with_login("test-token")?;
+        let (out, err) = Pty::cli(f.managed_command(), args, 0)?;
+        check_cli_prompt(&out, &err);
+        assert_eq!(out.matches(expected).count(), 1, "{args:?} {out}");
+        assert_eq!(f.requests.lock().unwrap().iter().filter(|p| p.as_str() == path).count(), 1);
+        if args == SELECT_MODEL {
+            assert!(f.call(&["status"])?.contains("sample-a"));
+        }
+        f.check_login(false, None)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn interactive_run_and_open_restore_a_missing_key_before_launch() -> Result<()> {
+    for args in [&["run", "codex"][..], &["open", "codex", "project"]] {
+        let f = Fixture::with_login("test-token")?;
+        f.call(SELECT_MODEL)?;
+        let account = f.signed_in_account()?;
+        fs::remove_file(account.join(".nyxid/profiles/nyx-llm/token"))?;
+        let root = f.home.path();
+        let project = root.join("project");
+        fs::create_dir(&project)?;
+        let (out, err) = Pty::cli(f.managed_command(), args, 17)?;
+        check_cli_prompt(&out, &err);
+        assert_eq!(out.trim(), "client output");
+        f.check_login(false, Some(if args[0] == "open" { &project } else { root }))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn interactive_cli_retries_a_managed_401_only_once() -> Result<()> {
+    for (saved, key, exit) in [
+        (true, "test-token", 0),
+        (true, "revoked-fixture-key", 1),
+        (false, "revoked-fixture-key", 1),
+    ] {
+        let f = Fixture::with_login(key)?;
+        if saved {
+            let account = f.signed_in_account()?;
+            fs::write(account.join(".nyxid/profiles/nyx-llm/token"), "revoked-fixture-key")?;
+        }
+        let (out, err) = Pty::cli(f.managed_command(), &["services", "codex"], exit)?;
+        check_cli_prompt(&out, &err);
+        if exit == 0 {
+            assert!(out.contains("work\tMy Work"));
+        } else {
+            assert!(out.is_empty() && err.contains("401"), "{out} {err}");
+        }
+        assert_eq!(*f.requests.lock().unwrap(), vec!["/api/v1/keys"; if saved { 2 } else { 1 }]);
+        f.check_login(false, None)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cli_does_not_replace_explicit_or_restricted_credentials() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let bin = fixture.home.path().join("bin");
-    fs::create_dir(&bin)?;
-    let expected = format!("{}/approve?user_code=UX-TEST", fixture.base);
-    let issued = json!({"verification_uri":format!("{}/approve", fixture.base),
-        "verification_uri_complete":&expected,"request_id":"abcdef12","user_code":"UX-TEST"});
-    fs::write(bin.join("nyxid"), format!("#!/bin/sh\necho '{issued}'\n"))?;
-    fs::set_permissions(bin.join("nyxid"), fs::Permissions::from_mode(0o755))?;
-    let handoff = tempfile::tempdir()?;
-    let mut cmd = fixture.command();
-    cmd.env_remove("NYXID_TOKEN").env("PATH", &bin)
-        .env("NYX_LLM_BROWSER_DIR", handoff.path());
-    let mut tui = Pty::start(cmd)?;
-    tui.expect("NyxID")?;
-    tui.send(b"\r\r")?;
-    tui.expect("Sign in again")?;
-    tui.send(b"\r")?;
-    tui.expect("\x1b[?1049l")?;
-    assert_eq!(tui.child.wait()?.code(), Some(79));
-    assert_eq!(fs::read_to_string(handoff.path().join("url"))?, expected);
+    let f = Fixture::with_login("test-token")?;
+    let token = f.signed_in_account()?.join(".nyxid/profiles/nyx-llm/token");
+    let args = &["services", "codex"];
+    let mut explicit = f.managed_command();
+    explicit.env("NYXID_TOKEN", "rejected-env-key");
+    let (out, err) = Pty::cli(explicit, args, 1)?;
+    assert!(out.is_empty() && !err.contains("rejected-env-key"));
+    assert!(err.contains("401") || err.contains("NYXID_TOKEN"), "{err}");
+    assert_eq!(fs::read_to_string(&token)?, "test-token");
+    fs::write(&token, "restricted-key")?;
+    let (out, err) = Pty::cli(f.managed_command(), args, 1)?;
+    assert!(out.is_empty() && err.contains("403") && !err.contains("restricted-key"));
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o644))?;
+    let (out, err) = Pty::cli(f.managed_command(), args, 1)?;
+    assert!(out.is_empty() && !err.is_empty(), "stdout={out:?} stderr={err:?}");
+    assert_eq!(*f.requests.lock().unwrap(), ["/api/v1/keys", "/api/v1/keys"]);
+    assert!(!f.home.path().join("events").exists());
+    Ok(())
+}
+
+#[test]
+fn noninteractive_cli_reports_how_to_sign_in_without_starting_login() -> Result<()> {
+    let f = Fixture::with_login("test-token")?;
+    f.call(SELECT_MODEL)?;
+    for args in [
+        &["services", "codex"][..],
+        &["models", "codex", "--service", "work"],
+        SELECT_MODEL,
+        &["connect", "codex"],
+        &["run", "codex"],
+        &["open", "codex", "."],
+    ] {
+        let output = f.managed_command().args(args).output()?;
+        let err = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(1), "{args:?} {err}");
+        assert!(output.stdout.is_empty() && err.contains("nyx-llm login"), "{args:?} {err}");
+        assert!(!err.contains("os error") && !err.contains("UX-TEST"));
+    }
+    assert!(!f.home.path().join("events").exists());
+    assert!(!f.account().join("pending.json").exists());
+    Ok(())
+}
+
+#[test]
+fn keyboard_recovers_the_original_action_from_the_sign_in_page() -> Result<()> {
+    for (action, revoked, expected) in [
+        ("configure", false, "personal"),
+        ("configure", true, "personal"),
+        ("launch", false, "exited with status 17"),
+        ("verify", true, "confirmed"),
+    ] {
+        let f = Fixture::with_login("test-token")?;
+        if action == "launch" {
+            f.call(SELECT_MODEL)?;
+        }
+        if revoked {
+            let account = f.signed_in_account()?;
+            fs::write(account.join(".nyxid/profiles/nyx-llm/token"), "revoked-fixture-key")?;
+        }
+        let mut tui = Pty::start(f.managed_command())?;
+        tui.expect("NyxID")?;
+        if action == "verify" {
+            tui.send(b"\r\r")?;
+        } else {
+            // Codex's first item is Configure until a model has been selected.
+            tui.send(b"\x1b[B\r\r")?;
+        }
+        tui.expect("█▀▀▀▀▀█")?;
+        let pending: Value = serde_json::from_slice(&fs::read(f.account().join("pending.json"))?)?;
+        assert_eq!(pending["request_id"], "abcdef12");
+        assert_eq!(pending["code"], "UX-TEST");
+        assert_eq!(fs::read_to_string(f.home.path().join("events"))?.lines().count(), 1);
+        tui.send(b"\r")?;
+        tui.expect(expected)?;
+        tui.send(b"q")?;
+        assert!(tui.child.wait()?.success());
+        f.check_login(true, (action == "launch").then_some(f.home.path()))?;
+        if revoked {
+            assert_eq!(*f.requests.lock().unwrap(), ["/api/v1/keys", "/api/v1/keys"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_automatic_sign_in_leaves_the_same_request_for_next_launch() -> Result<()> {
+    let f = Fixture::with_login("test-token")?;
+    f.call(SELECT_MODEL)?;
+    let launch = || -> Result<Pty> {
+        let mut tui = Pty::start(f.managed_command())?;
+        tui.expect("NyxID")?;
+        tui.send(b"\x1b[B\r\r")?;
+        tui.expect(SIGN_IN_URL)?;
+        Ok(tui)
+    };
+    let mut first = launch()?;
+    first.send(b"q")?;
+    assert!(first.child.wait()?.success());
+    let pending = f.account().join("pending.json");
+    let original = fs::read(&pending)?;
+    assert_eq!(fs::read_to_string(f.home.path().join("events"))?.lines().count(), 1);
+    let mut next = launch()?;
+    assert_eq!(fs::read(&pending)?, original);
+    next.send(b"\r")?;
+    next.expect("exited with status 17")?;
+    next.send(b"q")?;
+    assert!(next.child.wait()?.success());
+    f.check_login(true, Some(f.home.path()))?;
     Ok(())
 }
 
 #[test]
 fn keyboard_keeps_retryable_sign_in_and_leaves_a_finished_request() -> Result<()> {
-    use sha2::{Digest, Sha256};
-    let fixture = Fixture::start()?;
-    let account = fixture.home.path().join(".config/nyx-llm-cli/rust-v1/nyxid/accounts")
-        .join(format!("{:x}", Sha256::digest(fixture.base.as_bytes())));
-    fs::create_dir_all(&account)?;
-    let pending = account.join("pending.json");
+    let fixture = Fixture::with_login("test-token")?;
+    let pending = fixture.account().join("pending.json");
     let url = "https://nyx.example/device?user_code=NX-1234";
     let record = serde_json::to_vec(&json!({
         "request_id": "abcd", "url": url, "code": "NX-1234"
     }))?;
     fs::write(&pending, &record)?;
-    let handoff = tempfile::tempdir()?;
-    fs::write(handoff.path().join("tool"), "nyxid")?;
-    fs::write(handoff.path().join("request"), "abcd")?;
-    fs::write(handoff.path().join("url"), url)?;
-    let mut cmd = fixture.command();
-    cmd.env_remove("NYXID_TOKEN")
-        .env("PATH", fixture.home.path())
-        .env("NYX_LLM_BROWSER_DIR", handoff.path())
-        .env("NYX_LLM_BROWSER_RESULT", "opened");
-    let mut tui = Pty::start(cmd)?;
-    tui.expect("NX-1234")?;
+    let mut tui = Pty::start(fixture.managed_command())?;
+    tui.expect("NyxID")?;
+    tui.send(b"\r\r")?;
+    tui.expect("Approve access")?;
+    let events = fixture.home.path().join("events");
+    assert_eq!(fs::read_to_string(&events)?, format!("open {url}\n"));
 
     // An unavailable CLI leaves the original request open for another attempt.
+    fs::remove_file(fixture.home.path().join("nyxid"))?;
     tui.send(b"\r")?;
     tui.expect("Install NyxID first")?;
     assert_eq!(fs::read(&pending)?, record);
@@ -1434,6 +1696,8 @@ fn keyboard_keeps_retryable_sign_in_and_leaves_a_finished_request() -> Result<()
     fs::remove_file(&pending)?;
     tui.send(b"\r")?;
     tui.expect("Install NyxID for this user")?;
+    assert!(!pending.exists());
+    assert_eq!(fs::read_to_string(events)?, format!("open {url}\n"));
     tui.send(b"q")?;
     assert!(tui.child.wait()?.success());
     Ok(())
