@@ -28,12 +28,16 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 const ACCENT: Color = Color::Cyan;
 
 #[derive(Clone)]
 enum Action {
+    Automatic,
+    Guided,
+    Refresh,
     Client(Tool),
     Saved(Tool, String),
     Tool(Tool),
@@ -103,6 +107,30 @@ struct Page {
     sign_in: Option<nyx::Challenge>,
     // Keep the interrupted action only while its own sign-in page is open.
     after_login: Option<(String, Action)>,
+    refresh: Option<Refresh>,
+}
+
+struct Refresh {
+    base: String,
+    next: Instant,
+    renewals: u8,
+    failures: u8,
+    kind: Waiting,
+}
+
+#[derive(Clone)]
+enum Waiting {
+    Approval(Tool, String),
+    Provider(Tool, Upstream, Option<String>, Vec<String>),
+}
+
+impl Waiting {
+    fn interval(&self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Approval(..) => 5,
+            Self::Provider(..) => 3,
+        })
+    }
 }
 
 fn visible(text: impl AsRef<str>) -> String {
@@ -141,7 +169,17 @@ impl Page {
             qr: None,
             sign_in: None,
             after_login: None,
+            refresh: None,
         }
+    }
+    fn watch(&mut self, base: &str, kind: Waiting) {
+        self.refresh = Some(Refresh {
+            base: base.into(),
+            next: Instant::now() + kind.interval(),
+            renewals: 0,
+            failures: 0,
+            kind,
+        });
     }
     fn item(&mut self, title: impl Into<String>, help: impl Into<String>, action: Action) {
         self.items.push(Item {
@@ -211,6 +249,14 @@ impl Page {
             return Some(Action::Back);
         }
         if let Some(qr) = &mut self.qr {
+            if matches!(self.refresh.as_ref().map(|r| &r.kind), Some(Waiting::Provider(..))) {
+                match key.code {
+                    KeyCode::Char('o') => return Some(Action::OpenForm(qr.url.clone())),
+                    KeyCode::Char('q') => return Some(Action::Quit),
+                    KeyCode::Enter => return Some(Action::Refresh),
+                    _ => {}
+                }
+            }
             if key.code == KeyCode::Char('u') {
                 qr.url_page = qr.url_page.wrapping_add(1);
                 return None;
@@ -379,6 +425,7 @@ fn home(store: &Store) -> Page {
             Action::Tool(tool),
         );
     }
+    page.item("Guided setup", "Choose a client, model and project manually.", Action::Guided);
     page
 }
 
@@ -784,6 +831,8 @@ fn profile_page(store: &Store, tool: Tool, name: String) -> Result<Page> {
 }
 
 struct App {
+    automatic: bool,
+    exit: i32,
     starting: bool,
     pages: Vec<Page>,
     feedback: String,
@@ -796,6 +845,8 @@ impl App {
     }
     fn with_root(root: Page, starting: bool) -> Self {
         Self {
+            automatic: false,
+            exit: 0,
             starting,
             pages: vec![root],
             feedback: String::new(),
@@ -807,6 +858,14 @@ impl App {
     }
     fn current_mut(&mut self) -> &mut Page {
         self.pages.last_mut().expect("home page")
+    }
+    // A QR overlay shares the request of the form directly underneath it.
+    fn waiting(&self) -> Option<usize> {
+        let mut i = self.pages.len() - 1;
+        if self.current().qr.is_some() && self.current().refresh.is_none() {
+            i = i.checked_sub(1)?;
+        }
+        self.pages[i].refresh.as_ref().map(|_| i)
     }
     fn reset_tool(&mut self, store: &Store, tool: Tool) -> Result<()> {
         if self.starting {
@@ -1018,8 +1077,12 @@ fn render_qr(frame: &mut Frame, app: &App, view: &QrView) {
     }
     if interactive {
         frame.render_widget(Paragraph::new("o  Open browser"), row(y));
-        let resume = if text.width < 23 { "Enter  Continue" } else { "Enter  Continue sign-in" };
+        let resume = if text.width < 23 { "Auto check / Enter" } else { "Auto check · Enter now" };
         frame.render_widget(Paragraph::new(resume).style(accent), row(y + 1));
+        y += 2;
+    } else if page.refresh.is_some() {
+        frame.render_widget(Paragraph::new("Save in your browser"), row(y));
+        frame.render_widget(Paragraph::new("Auto refresh · o Open").style(accent), row(y + 1));
         y += 2;
     } else {
         frame.render_widget(Paragraph::new("Enter / Esc back"), row(y));
@@ -1259,7 +1322,7 @@ fn authorization_page(tool: Tool, challenge: nyx::Challenge) -> Page {
     let mut page = Page::new(
         "Sign in to NyxID",
         format!(
-            "If the browser asks, enter this code: {}\nSign-in page: {}\nAfter approving access, choose Continue sign-in.",
+            "If the browser asks, enter this code: {}\nSign-in page: {}\nWaiting for browser approval. This screen updates automatically.",
             visible(&challenge.code),
             visible(&challenge.url)
         ),
@@ -1301,7 +1364,7 @@ fn authorization_feedback(app: &mut App, opened: bool) {
     app.current_mut().selected = usize::from(!opened);
     if opened {
         app.message(
-            "Approve access in your browser, then continue sign-in.",
+            "Approve access in your browser. This screen updates automatically.",
             false,
         );
     } else {
@@ -1313,7 +1376,7 @@ fn form_page(tool: Tool, url: &str) -> Page {
     let mut page = Page::new(
         "Enter provider credentials",
         format!(
-            "Connection URL: {}\nSave your credentials in the browser, then return here to load connections.",
+            "Connection URL: {}\nSave in the browser. Connections refresh automatically.",
             visible(url)
         ),
     );
@@ -1370,6 +1433,7 @@ pub fn open_browser(address: &str) -> Result<()> {
 
 fn busy(action: &Action) -> Option<&'static str> {
     match action {
+        Action::Automatic => Some("Finding your client and model…"),
         Action::Install(..) => {
             Some("Installing the official tool. The installer will use this terminal…")
         }
@@ -1481,11 +1545,122 @@ fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
     Ok(Some(page))
 }
 
+fn default_client(store: &Store, nyx: &Nyx) -> Result<Tool> {
+    let clients = [Tool::Codex, Tool::Claude, Tool::Agy];
+    let mut preferred = None;
+    for tool in clients {
+        if nyx.settings(tool)?.current.is_some() {
+            return Ok(tool);
+        }
+        if preferred.is_none() && store.installations(tool).available() {
+            preferred = Some(tool);
+        }
+    }
+    nyx.automatic_client(preferred.unwrap_or(Tool::Codex))
+}
+
+// A key pressed while a synchronous network request was in flight must not
+// be delivered to a client the user was trying to cancel.
+fn cancelled() -> Result<bool> {
+    while event::poll(Duration::ZERO)? {
+        if let Event::Key(key) = event::read()?
+            && (matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+                || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn start_client(app: &mut App, screen: &mut Screen, store: &Store, tool: Tool,
+                selection: crate::state::Selection) -> Result<bool> {
+    if cancelled()? {
+        return Ok(false);
+    }
+    ensure!(Nyx::new(store)?.base == selection.base, "NyxID deployment changed. Restart to use it.");
+    store.select_initial(tool, selection.clone())?;
+    let current = Nyx::new(store)?.settings(tool)?.current
+        .filter(|r| r.selection == selection)
+        .context("The model changed in another terminal. Restart to use it.")?;
+    if !store.installations(tool).available() {
+        screen.handoff(|| store.install(tool, false))?;
+    }
+    app.exit = screen.handoff(|| {
+        println!("Starting {} with {} via {}.", tool.label(), visible(selection.model), visible(selection.name));
+        launch::run(store, tool, &[], Some(&current.snapshot_id), None)
+    })?;
+    Ok(false)
+}
+
+fn approval_page(nyx: &Nyx, challenge: nyx::Challenge, tool: Tool, qr: bool) -> Result<Page> {
+    let wait = Waiting::Approval(tool, challenge.request_id.clone());
+    let mut page = if qr { sign_in_page(challenge)? } else { authorization_page(tool, challenge) };
+    page.watch(&nyx.base, wait);
+    Ok(page)
+}
+
+fn provider_page(nyx: &Nyx, tool: Tool, upstream: Upstream, automatic: bool) -> Result<(Page, bool)> {
+    let before = if automatic { Vec::new() } else {
+        nyx.services(tool, false)?.into_iter().map(|s| s.id).collect()
+    };
+    let link = nyx.connect_link(tool, upstream)?;
+    let mut page = form_page(tool, &link.url);
+    if automatic {
+        page.title = format!("Connect {}", tool.label());
+        page.qr = Some(QrView::new(&link.url, None)?);
+    }
+    page.watch(&nyx.base, Waiting::Provider(tool, upstream, link.id, before));
+    Ok((page, open_browser(&link.url).is_ok()))
+}
+
+fn refresh_provider(app: &mut App, screen: &mut Screen, store: &Store, index: usize) -> Result<bool> {
+    let nyx = Nyx::new(store)?;
+    let refresh = app.pages[index].refresh.as_ref().unwrap();
+    ensure!(nyx.base == refresh.base, "NyxID deployment changed. Reopen the operation.");
+    let Waiting::Provider(tool, upstream, id, before) = &refresh.kind else { unreachable!() };
+    let tool = *tool;
+    let mut connected = None;
+    if let Some(id) = id {
+        match nyx.link_status(id)? {
+            nyx::LinkStatus::Pending => return Ok(true),
+            nyx::LinkStatus::Cancelled => {
+                app.pages.truncate(index);
+                anyhow::bail!("The connection was cancelled in your browser.");
+            }
+            nyx::LinkStatus::Expired => {
+                let renewals = refresh.renewals;
+                let upstream = *upstream;
+                app.pages.truncate(index);
+                ensure!(renewals < 3, "Connection links expired. Restart when ready.");
+                let (mut page, _) = provider_page(&nyx, tool, upstream, app.automatic)?;
+                page.refresh.as_mut().unwrap().renewals = renewals + 1;
+                app.pages.push(page);
+                app.message("Link expired. Use the new page or QR code.", false);
+                return Ok(true);
+            }
+            nyx::LinkStatus::Completed(instance) => connected = instance,
+        }
+    }
+    if app.automatic {
+        if let Some(selection) = nyx.automatic_for(tool, connected.as_deref())? {
+            app.pages.truncate(index);
+            return start_client(app, screen, store, tool, selection);
+        }
+        if id.is_some() {
+            app.message("Saved. Waiting for access to the new connection…", false);
+        }
+    } else if id.is_some() || nyx.services(tool, false)?.iter().any(|s| !before.contains(&s.id)) {
+        return apply(app, screen, store, Action::Configure(tool));
+    }
+    Ok(true)
+}
+
 fn dispatch(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> Result<bool> {
     // Only restart work that stopped at the credential boundary. In particular,
     // never repeat installation, browser approval, or a client process.
     let retry = match &action {
-        Action::Client(_) | Action::Configure(_) | Action::OtherConnections(_)
+        Action::Automatic | Action::Client(_) | Action::Configure(_) | Action::OtherConnections(_)
         | Action::Models(..) | Action::Connect(..) | Action::Verify
         | Action::Launch(..) | Action::OpenProject(..) => action.clone(),
         Action::Install(tool, false) if app.starting => Action::Client(*tool),
@@ -1494,7 +1669,11 @@ fn dispatch(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -
     match apply(app, screen, store, action) {
         Err(error) if screen.mode == TerminalMode::Fullscreen && nyx::needs_sign_in(&error) => {
             let nyx = Nyx::new(store)?;
-            let mut page = sign_in_page(screen.handoff(|| nyx.login())?)?;
+            let challenge = screen.handoff(|| nyx.login())?;
+            if app.automatic {
+                let _ = open_browser(&challenge.url);
+            }
+            let mut page = approval_page(&nyx, challenge, Tool::Nyxid, true)?;
             page.after_login = Some((nyx.base, retry));
             app.pages.push(page);
             Ok(true)
@@ -1524,10 +1703,35 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         app.message("", false);
     }
     match action {
+        Action::Automatic => {
+            let nyx = Nyx::new(store)?;
+            let tool = default_client(store, &nyx)?;
+            if let Some(selection) = nyx.automatic(tool)? {
+                return start_client(app, screen, store, tool, selection);
+            }
+            let (page, opened) = provider_page(&nyx, tool, Upstream::Official, true)?;
+            app.pages.push(page);
+            form_feedback(app, opened);
+        }
+        Action::Guided => {
+            let nyx = Nyx::new(store)?;
+            let page = match nyx.token() {
+                Ok(_) => clients_page(store),
+                Err(e) if nyx::needs_sign_in(&e) =>
+                    approval_page(&nyx, screen.handoff(|| nyx.login())?, Tool::Nyxid, true)?,
+                Err(e) => return Err(e),
+            };
+            app.starting = true;
+            app.pages = vec![page];
+        }
+        Action::Refresh => {
+            let Some(index) = app.waiting() else { return Ok(true) };
+            return refresh_provider(app, screen, store, index);
+        }
         Action::Confirmed(_) => unreachable!("confirmation actions are unwrapped before execution"),
         Action::Quit => return Ok(false),
         Action::Back => {
-            if app.pages.len() == 1 {
+            if app.automatic || app.pages.len() == 1 {
                 return Ok(false);
             }
             app.pages.pop();
@@ -1566,21 +1770,22 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.message(format!("{} is ready.", tool.label()), false);
         }
         Action::Login(tool) => {
+            let nyx = Nyx::new(store)?;
             let challenge = screen.handoff(|| {
                 println!("Opening NyxID sign-in…");
-                Nyx::new(store)?.login()
+                nyx.login()
             })?;
             if app.current().after_login.is_some() {
-                let mut page = sign_in_page(challenge)?;
+                let mut page = approval_page(&nyx, challenge, tool, true)?;
                 page.after_login = app.current_mut().after_login.take();
                 *app.current_mut() = page;
                 return Ok(true);
             }
             if app.starting {
-                app.pages = vec![sign_in_page(challenge)?];
+                app.pages = vec![approval_page(&nyx, challenge, tool, true)?];
                 return Ok(true);
             }
-            app.pages.push(authorization_page(tool, challenge.clone()));
+            app.pages.push(approval_page(&nyx, challenge.clone(), tool, false)?);
             authorization_feedback(app, open_browser(&challenge.url).is_ok());
         }
         Action::OpenAuthorization(url, id) => {
@@ -1595,10 +1800,37 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
         Action::Resume(tool, id) => {
             let nyx = Nyx::new(store)?;
-            if let Some((base, _)) = &app.current().after_login {
-                ensure!(base == &nyx.base, "NyxID deployment changed. Reopen the operation.");
+            let index = app.waiting().context("No sign-in is pending")?;
+            let wait = app.pages[index].refresh.as_ref().unwrap();
+            ensure!(wait.base == nyx.base, "NyxID deployment changed. Reopen the operation.");
+            let renewals = wait.renewals;
+            let result = nyx.resume_once(&id);
+            if app.automatic && cancelled()? {
+                return Ok(false);
             }
-            if let Err(error) = nyx.resume_once(&id) {
+            if result.as_ref().is_err_and(|e| e.is::<nyx::SignInPending>()) {
+                app.message("Waiting for approval. Checking again automatically…", false);
+                return Ok(true);
+            }
+            app.pages.truncate(index + 1);
+            if let Err(error) = result {
+                if error.is::<nyx::SignInExpired>() {
+                    let qr = app.current().sign_in.is_some();
+                    let after = app.current_mut().after_login.take();
+                    *app.current_mut() = retry_sign_in();
+                    app.current_mut().after_login = after;
+                    ensure!(renewals < 3, "The sign-in codes expired. Restart when ready.");
+                    let challenge = nyx.renew(&id)?;
+                    if app.automatic || !qr {
+                        let _ = open_browser(&challenge.url);
+                    }
+                    let mut page = approval_page(&nyx, challenge, tool, qr)?;
+                    page.refresh.as_mut().unwrap().renewals = renewals + 1;
+                    page.after_login = app.current_mut().after_login.take();
+                    *app.current_mut() = page;
+                    app.message("Code expired. Use the new link or QR code.", false);
+                    return Ok(true);
+                }
                 // A denied or expired request has no usable link. Retryable failures keep it.
                 if nyx.pending_challenge()?.is_none_or(|c| c.request_id != id) {
                     if let Some(next) = app.current_mut().after_login.take() {
@@ -1663,9 +1895,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
             app.pages.push(page);
         }
         Action::Connect(tool, upstream) => {
-            let url = Nyx::new(store)?.connect(tool, upstream)?;
-            app.pages.push(form_page(tool, &url));
-            form_feedback(app, open_browser(&url).is_ok());
+            let (page, opened) = provider_page(&Nyx::new(store)?, tool, upstream, false)?;
+            app.pages.push(page);
+            form_feedback(app, opened);
         }
         Action::OpenForm(url) => form_feedback(app, open_browser(&url).is_ok()),
         Action::Models(tool, service) => app.pages.push(models_page(store, tool, service)?),
@@ -1831,7 +2063,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
 }
 
 pub fn start(store: &Store) -> Result<i32> {
-    interact(store, App::with_root(retry_sign_in(), true))
+    let mut app = App::with_root(Page::new("Nyx LLM", "Preparing your project…"), false);
+    app.automatic = true;
+    interact(store, app)
 }
 
 pub fn run(store: &Store) -> Result<i32> {
@@ -1839,36 +2073,61 @@ pub fn run(store: &Store) -> Result<i32> {
 }
 
 fn interact(store: &Store, mut app: App) -> Result<i32> {
-    if app.starting {
-        let nyx = Nyx::new(store)?;
-        match nyx.token() {
-            Ok(_) => app.pages = vec![clients_page(store)],
-            Err(error) if !nyx::needs_sign_in(&error) => return Err(error),
-            Err(_) => match nyx.login().and_then(sign_in_page) {
-                Ok(page) => app.pages = vec![page],
-                Err(error) => app.message(visible(format!("{error:#}")), true),
-            },
-        }
-    }
     let mut screen = Screen::new()?;
+    if app.automatic && !dispatch(&mut app, &mut screen, store, Action::Automatic)? {
+        screen.leave()?;
+        return Ok(app.exit);
+    }
     loop {
         screen.draw(&app)?;
-        let action = match event::read()? {
-            Event::Key(key) => app.current_mut().key(key),
-            Event::Mouse(mouse) if screen.mouse => {
-                click_sign_in(app.current(), screen.terminal.get_frame().area(), mouse)
+        let mut due = None;
+        if let Some(index) = app.waiting() {
+            let wait = app.pages[index].refresh.as_ref().unwrap();
+            if !event::poll(wait.next.saturating_duration_since(Instant::now()))? {
+                due = Some(match &wait.kind {
+                    Waiting::Approval(tool, id) => Action::Resume(*tool, id.clone()),
+                    Waiting::Provider(..) => Action::Refresh,
+                });
             }
-            Event::Paste(text) => {
-                app.current_mut().paste(&text);
-                None
+        }
+        let action = if due.is_some() {
+            due
+        } else {
+            match event::read()? {
+                Event::Key(key) => app.current_mut().key(key),
+                Event::Mouse(mouse) if screen.mouse => {
+                    click_sign_in(app.current(), screen.terminal.get_frame().area(), mouse)
+                }
+                Event::Paste(text) => {
+                    app.current_mut().paste(&text);
+                    None
+                }
+                _ => None,
             }
-            _ => None,
         };
         if let Some(action) = action {
-            match dispatch(&mut app, &mut screen, store, action) {
+            let check = matches!(action, Action::Refresh | Action::Resume(..));
+            let result = dispatch(&mut app, &mut screen, store, action);
+            if check && let Some(index) = app.waiting() {
+                let wait = app.pages[index].refresh.as_mut().unwrap();
+                if result.as_ref().is_err_and(|e| e.is::<nyx::TemporaryReadFailure>()) && wait.failures < 3 {
+                    wait.failures += 1;
+                    wait.next = Instant::now() + wait.kind.interval() * (1 << wait.failures);
+                    app.message("Connection interrupted. Retrying automatically…", false);
+                    continue;
+                }
+                if result.is_err() && matches!(wait.kind, Waiting::Provider(..)) {
+                    app.pages[index].refresh = None;
+                } else {
+                    wait.failures = 0;
+                    wait.next = Instant::now() + wait.kind.interval();
+                }
+            }
+            match result {
                 Ok(false) => break,
                 Ok(true) => {}
                 Err(error) if screen.mode != TerminalMode::Fullscreen => return Err(error),
+                Err(error) if app.automatic => return Err(error),
                 Err(error) if error.is::<nyx::SignInRejected>() && nyx::using_env_token() => {
                     app.message("NyxID rejected NYXID_TOKEN. Update it or unset it to use browser sign-in.", true);
                 }
@@ -1877,7 +2136,7 @@ fn interact(store: &Store, mut app: App) -> Result<i32> {
         }
     }
     screen.leave()?;
-    Ok(0)
+    Ok(app.exit)
 }
 
 #[cfg(test)]
@@ -2137,6 +2396,8 @@ mod tests {
         ));
         page.key(press(KeyCode::End));
         page.key(press(KeyCode::Down));
+        assert!(matches!(page.key(press(KeyCode::Enter)), Some(Action::Guided)));
+        page.key(press(KeyCode::Up));
         assert!(matches!(
             page.key(press(KeyCode::Enter)),
             Some(Action::Tool(Tool::Agy))

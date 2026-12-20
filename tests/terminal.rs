@@ -14,20 +14,26 @@ use std::{
 use tempfile::TempDir;
 use tiny_http::{Response, Server};
 
+const PROVIDER_URL: &str = "https://nyx.example/connect/llm-openai";
+
 struct Fixture {
     home: TempDir,
     server: Arc<Server>,
     worker: Option<thread::JoinHandle<()>>,
     base: String,
     requests: Arc<Mutex<Vec<String>>>,
+    keys: Arc<Mutex<Value>>,
 }
 impl Fixture {
     fn start() -> Result<Self> {
-        Self::with_keys(json!(["work", "personal"].map(|id| json!({
+        Self::with_keys(Self::default_keys())
+    }
+    fn default_keys() -> Value {
+        json!(["work", "personal"].map(|id| json!({
             "id":id, "slug":"shared", "name":"My Work", "connected":true,
             "credential_binding":"user", "endpoint_url":if id=="personal" {"https://gateway.example/"} else {"https://gateway.example/v1"}, "proxy_url":"https://canonical.example/proxy/{path}",
             "inference":{"wire_protocol":"openai_responses","model_list":true}
-        }))))
+        })))
     }
     fn with_keys(keys: Value) -> Result<Self> {
         Self::with_catalog(keys, |_| (404, json!({})))
@@ -36,13 +42,24 @@ impl Fixture {
         keys: Value,
         catalog: impl Fn(&str) -> (u16, Value) + Send + 'static,
     ) -> Result<Self> {
+        Self::with_server(keys, catalog, &[])
+    }
+    fn with_server(
+        keys: Value,
+        catalog: impl Fn(&str) -> (u16, Value) + Send + 'static,
+        link_statuses: &'static [&'static str],
+    ) -> Result<Self> {
         let home = tempfile::tempdir()?;
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
         let base = format!("http://{}", server.server_addr());
         let srv = server.clone();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let observed = requests.clone();
+        let keys = Arc::new(Mutex::new(keys));
+        let current_keys = keys.clone();
         let worker = thread::spawn(move || {
+            let mut replies = link_statuses.iter();
+            let mut link = 0;
             for mut req in srv.incoming_requests() {
                 observed.lock().unwrap().push(req.url().to_owned());
                 let auth = req.headers().iter()
@@ -62,7 +79,18 @@ impl Fixture {
                             } else {
                                 "v1"
                             };
-                            if req.method() == &tiny_http::Method::Post
+                            if !link_statuses.is_empty() {
+                                if req.method() == &tiny_http::Method::Post
+                                    && request == json!({"service_slug":"llm-openai"})
+                                {
+                                    link += 1;
+                                    let suffix = if link == 1 { "" } else { "/renewed" };
+                                    (200, json!({"connect_url":format!("{PROVIDER_URL}{suffix}"),
+                                                 "id":format!("link-{link}")}))
+                                } else {
+                                    (400, json!({}))
+                                }
+                            } else if req.method() == &tiny_http::Method::Post
                                 && (request.get("endpoint_url").is_none()
                                     || request["endpoint_url"] == format!("https://llm.aelf.dev/{version}"))
                             {
@@ -74,7 +102,16 @@ impl Fixture {
                                 (400, json!({}))
                             }
                         }
-                        "/api/v1/keys" => (200, json!({"keys":keys})),
+                        path if path == format!("/api/v1/connect-links/link-{link}")
+                            && req.method() == &tiny_http::Method::Get => {
+                            let status = replies.next().copied().unwrap_or("pending");
+                            let mut body = json!({"id":format!("link-{link}"),"status":status});
+                            if status == "completed" {
+                                body["connected_service"] = json!({"id":"work"});
+                            }
+                            (200, body)
+                        }
+                        "/api/v1/keys" => (200, json!({"keys":current_keys.lock().unwrap().clone()})),
                         url if url.starts_with("/api/v1/llm/models")
                             && req.method() == &tiny_http::Method::Get => catalog(url),
                         "/api/v1/proxy/s/google/models?_nyxid_via=work" => (403, json!({})),
@@ -107,6 +144,7 @@ impl Fixture {
             worker: Some(worker),
             base,
             requests,
+            keys,
         })
     }
     fn account(&self) -> std::path::PathBuf {
@@ -154,6 +192,9 @@ impl Fixture {
             String::from_utf8_lossy(&r.stderr)
         );
         Ok(String::from_utf8(r.stdout)?)
+    }
+    fn set_keys(&self, keys: Value) {
+        *self.keys.lock().unwrap() = keys;
     }
 }
 impl Drop for Fixture {
@@ -396,7 +437,7 @@ fn keyboard_explicitly_selects_the_separately_billed_platform() -> Result<()> {
         counter.fetch_add(1, Ordering::Relaxed);
         catalog_page(url)
     })?;
-    let mut p = Pty::start(f.command())?;
+    let mut p = Pty::tui(f.command())?;
     p.expect("NyxID")?;
     p.send(b"jjj\rj\r")?;
     p.expect("nyxid-platform")?;
@@ -434,10 +475,15 @@ fn printable_text(bytes: &[u8]) -> String {
 
 struct Pty {
     master: File,
-    slave: File,
+    slave: Option<File>,
     child: Child,
 }
 impl Pty {
+    fn tui(mut cmd: Command) -> Result<Self> {
+        cmd.arg("tui");
+        Self::start(cmd)
+    }
+
     fn pair() -> Result<(File, File)> {
         let (mut master, mut slave) = (-1, -1);
         let size = libc::winsize {
@@ -461,6 +507,13 @@ impl Pty {
         );
         let master = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
+        // A sibling test must not keep this terminal open after the client exits.
+        for file in [&master, &slave] {
+            ensure!(
+                unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == 0,
+                "fcntl failed"
+            );
+        }
         Ok((master, slave))
     }
     fn start(mut cmd: Command) -> Result<Self> {
@@ -471,7 +524,7 @@ impl Pty {
         let child = cmd.spawn()?;
         Ok(Self {
             master,
-            slave,
+            slave: Some(slave),
             child,
         })
     }
@@ -498,11 +551,25 @@ impl Pty {
         Ok((stdout, stderr))
     }
     fn expect(&mut self, text: &str) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.read_until(Some(text), 10)?;
+        Ok(())
+    }
+    fn finish(mut self, exit: i32, seconds: u64) -> Result<String> {
+        drop(self.slave.take());
+        let output = self.read_until(None, seconds)?;
+        assert_eq!(self.child.wait()?.code(), Some(exit), "{output}");
+        Ok(output)
+    }
+    fn read_until(&mut self, text: Option<&str>, seconds: u64) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
         let mut bytes = Vec::new();
-        while !bytes.windows(text.len()).any(|w| w == text.as_bytes())
-            && !printable_text(&bytes).contains(text)
-        {
+        loop {
+            if let Some(text) = text
+                && (bytes.windows(text.len()).any(|w| w == text.as_bytes())
+                    || printable_text(&bytes).contains(text))
+            {
+                return Ok(printable_text(&bytes));
+            }
             let remaining = deadline
                 .saturating_duration_since(Instant::now())
                 .as_millis() as i32;
@@ -517,11 +584,16 @@ impl Pty {
                 String::from_utf8_lossy(&bytes)
             );
             let mut buf = [0u8; 8192];
-            let n = self.master.read(&mut buf)?;
-            ensure!(n != 0, "终端已关闭");
+            let n = match self.master.read(&mut buf) {
+                Err(err) if err.raw_os_error() == Some(libc::EIO) => 0,
+                result => result?,
+            };
+            if n == 0 {
+                ensure!(text.is_none(), "终端已关闭，未看到 {text:?}，输出 {}", printable_text(&bytes));
+                return Ok(printable_text(&bytes));
+            }
             bytes.extend_from_slice(&buf[..n]);
         }
-        Ok(())
     }
     fn send(&mut self, input: &[u8]) -> Result<()> {
         self.master.write_all(input)?;
@@ -599,7 +671,7 @@ fn saved_profiles_remain_listable_when_the_current_settings_link_is_broken() -> 
 }
 
 #[test]
-fn start_signs_in_selects_a_model_browses_and_returns_to_clone() -> Result<()> {
+fn guided_setup_signs_in_selects_a_model_browses_and_returns_to_clone() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::start()?;
     let root = fixture.home.path();
@@ -635,13 +707,16 @@ test ! -f "$HOME/opened" || exit 1
     for tool in ["nyxid", "git", "codex", opener] {
         fs::set_permissions(root.join(tool), fs::Permissions::from_mode(0o700))?;
     }
-    let start = || {
+    let guided = || -> Result<Pty> {
         let mut command = fixture.command();
-        command.arg("start").env_remove("NYXID_TOKEN")
+        command.env_remove("NYXID_TOKEN")
             .current_dir(&projects).env("PATH", format!("{}:/usr/bin:/bin", root.display()));
-        Pty::start(command)
+        let mut p = Pty::tui(command)?;
+        p.expect("Guided")?;
+        p.send(b"\x1b[F\r")?;
+        Ok(p)
     };
-    let mut p = start()?;
+    let mut p = guided()?;
     p.expect("https://example.test/approve")?;
     p.send(b"\x1b[<0;2;3M\x1b[<0;2;3m")?;
     p.expect("access")?;
@@ -661,7 +736,7 @@ test ! -f "$HOME/opened" || exit 1
     p.send(b"q")?;
     assert!(p.child.wait()?.success());
 
-    let mut p = start()?;
+    let mut p = guided()?;
     p.expect("Antigravity")?;
     p.send(b"\r")?;
     p.expect("sample-a")?;
@@ -673,6 +748,89 @@ test ! -f "$HOME/opened" || exit 1
     p.expect(&format!("client in {}/new", projects.display()))?;
     p.send(b"q")?;
     assert!(p.child.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn automatic_start_uses_the_saved_model_and_current_directory_for_both_entry_points() -> Result<()> {
+    let f = Fixture::with_login("test-token")?;
+    f.signed_in_account()?;
+    f.call(SELECT_MODEL)?;
+    let project = f.home.path().join("my project");
+    fs::create_dir(&project)?;
+    for args in [&[][..], &["start"][..]] {
+        let mut cmd = f.managed_command();
+        cmd.args(args).current_dir(&project);
+        let output = Pty::start(cmd)?.finish(17, 10)?;
+        assert_eq!(output.matches("client output").count(), 1, "{output}");
+    }
+    let cwd = project.canonicalize()?;
+    assert_eq!(fs::read_to_string(f.home.path().join("events"))?,
+        format!("client {}\n", cwd.display()).repeat(2));
+    f.check_codex("work", "sample-a", 2)?;
+    assert_eq!(f.call(&["history", "codex", "--json"])?.trim(), "[]");
+    Ok(())
+}
+
+fn provider_wait(statuses: &'static [&'static str]) -> Result<(Fixture, Pty)> {
+    let f = Fixture::with_server(json!([]), |_| (404, json!({})), statuses)?;
+    f.mock_login("test-token", &[])?;
+    f.signed_in_account()?;
+    let mut cmd = f.managed_command();
+    cmd.arg("start");
+    let mut p = Pty::start(cmd)?;
+    p.expect(PROVIDER_URL)?;
+    Ok((f, p))
+}
+
+#[test]
+fn automatic_start_refreshes_connection_without_id_and_launches_after_keys_change() -> Result<()> {
+    let (f, p) = provider_wait(&[])?;
+    f.set_keys(Fixture::default_keys());
+    p.finish(17, 9)?;
+    f.check_codex("personal", "personal-model", 1)?;
+    let requests = f.requests.lock().unwrap();
+    assert_eq!(requests.iter().filter(|s| s.starts_with("/api/v1/connect-links")).count(), 1);
+    assert!(requests.iter().skip_while(|s| *s != "/api/v1/connect-links").any(|s| s == "/api/v1/keys"));
+    Ok(())
+}
+
+#[test]
+fn automatic_start_renews_expired_connection_link_and_uses_completed_status() -> Result<()> {
+    let started = Instant::now();
+    let (f, p) = provider_wait(&["pending", "expired", "completed"])?;
+    f.set_keys(Fixture::default_keys());
+    let output = p.finish(17, 16)?;
+    assert!(started.elapsed() >= Duration::from_secs(9));
+    assert!(output.contains("renewed"), "{output}");
+    f.check_codex("work", "sample-a", 1)?;
+    let events = fs::read_to_string(f.home.path().join("events"))?;
+    assert_eq!(events.lines().filter(|s| s.starts_with("open ")).collect::<Vec<_>>(),
+        [format!("open {PROVIDER_URL}"), format!("open {PROVIDER_URL}/renewed")]);
+    let requests = f.requests.lock().unwrap();
+    assert_eq!(requests.iter().filter(|s| s.starts_with("/api/v1/connect-links"))
+        .map(String::as_str).collect::<Vec<_>>(), [
+        "/api/v1/connect-links", "/api/v1/connect-links/link-1", "/api/v1/connect-links/link-1",
+        "/api/v1/connect-links", "/api/v1/connect-links/link-2",
+    ]);
+    Ok(())
+}
+
+#[test]
+fn automatic_start_stops_when_the_connection_is_cancelled() -> Result<()> {
+    for browser in [false, true] {
+        let (f, mut p) = provider_wait(&["cancelled"])?;
+        if browser {
+            assert!(p.finish(1, 8)?.contains("cancelled"));
+        } else {
+            p.send(b"\x1b")?;
+            p.finish(0, 2)?;
+        }
+        assert_eq!(fs::read_to_string(f.home.path().join("events"))?, format!("open {PROVIDER_URL}\n"));
+        let requests = f.requests.lock().unwrap();
+        assert_eq!(requests.iter().filter(|s| s.starts_with("/api/v1/connect-links")).count(),
+            if browser { 2 } else { 1 });
+    }
     Ok(())
 }
 
@@ -693,9 +851,8 @@ fn project_startup_latency() -> Result<()> {
             let now = Instant::now();
             if mode == "start" {
                 let mut p = Pty::start(command)?;
-                p.expect("Antigravity")?;
+                p.expect("started")?;
                 timings.push(now.elapsed().as_micros());
-                p.send(b"q")?;
                 assert!(p.child.wait()?.success());
             } else {
                 let output = command.args(["codex", "."]).output()?;
@@ -775,7 +932,7 @@ fn launch_rechecks_the_selection_shown_in_the_terminal() -> Result<()> {
     f.call(&["configure", "codex", "--service", "work", "--model", "sample-a"])?;
     let mut command = f.command();
     command.env("PATH", f.home.path());
-    let mut tui = Pty::start(command)?;
+    let mut tui = Pty::tui(command)?;
     tui.expect("NyxID")?;
     tui.send(b"\x1b[B\r")?;
     tui.expect("sample-a")?;
@@ -798,7 +955,7 @@ fn keyboard_filters_other_connections_and_models_by_id() -> Result<()> {
         }))
         .collect();
     let f = Fixture::with_keys(Value::Array(keys))?;
-    let mut p = Pty::start(f.command())?;
+    let mut p = Pty::tui(f.command())?;
     p.expect("NyxID")?;
     p.send(b"jj\rj\r")?;
     p.expect("No recommended")?;
@@ -820,7 +977,7 @@ fn keyboard_filters_other_connections_and_models_by_id() -> Result<()> {
 #[test]
 fn keyboard_can_clear_a_filter_or_enter_an_unlisted_model() -> Result<()> {
     let f = Fixture::start()?;
-    let mut p = Pty::start(f.command())?;
+    let mut p = Pty::tui(f.command())?;
     p.expect("NyxID")?;
     p.send(b"j\rj\r\r")?;
     p.expect("sample-a")?;
@@ -841,7 +998,7 @@ fn keyboard_can_clear_a_filter_or_enter_an_unlisted_model() -> Result<()> {
 #[test]
 fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
     let f = Fixture::start()?;
-    let mut p = Pty::start(f.command())?;
+    let mut p = Pty::tui(f.command())?;
     p.expect("NyxID")?;
     p.send(b"\x1b[B\r")?;
     p.expect("Install Codex")?;
@@ -856,7 +1013,7 @@ fn keyboard_selects_model_and_restores_terminal() -> Result<()> {
     ensure!(p.child.wait()?.success(), "TUI 退出失败");
     let mut mode = std::mem::MaybeUninit::uninit();
     ensure!(
-        unsafe { libc::tcgetattr(p.slave.as_raw_fd(), mode.as_mut_ptr()) } == 0,
+        unsafe { libc::tcgetattr(p.slave.as_ref().unwrap().as_raw_fd(), mode.as_mut_ptr()) } == 0,
         "无法读取终端状态"
     );
     let flags = unsafe { mode.assume_init() }.c_lflag;
@@ -900,7 +1057,7 @@ test ! -f "$HOME/fail-open"
     let before = creations();
     let mut command = fixture.command();
     command.env("PATH", root);
-    let mut terminal = Pty::start(command)?;
+    let mut terminal = Pty::tui(command)?;
     terminal.expect("NyxID")?;
     terminal.send(b"\x1b[B\r")?;
     terminal.expect("Install Codex")?;
@@ -976,7 +1133,7 @@ fn inherited_path_selects_the_first_executable_and_ignores_legacy_copies() -> Re
     let swapped = String::from_utf8(swapped.stdout)?;
     assert!(swapped.contains(root.join("second/codex").to_str().unwrap()));
     assert!(!swapped.contains("first/codex"));
-    let mut tui = Pty::start(command("first"))?;
+    let mut tui = Pty::tui(command("first"))?;
     assert!(status.contains("Codex  Installed"));
     tui.expect("NyxID")?;
     tui.send(b"\x1b[B\r")?;
@@ -1061,7 +1218,7 @@ fn keyboard_backs_up_imports_applies_and_restores_a_global_profile() -> Result<(
 
     let mut command = fixture.command();
     command.env("PATH", root).current_dir(&start);
-    let mut terminal = Pty::start(command)?;
+    let mut terminal = Pty::tui(command)?;
     terminal.expect("NyxID")?;
     // Codex, then Configuration profiles. Opening the page captures the original without typing.
     terminal.send(b"\x1b[B\r\x1b[B\x1b[B\r")?;
@@ -1135,7 +1292,7 @@ if [ "$2" = resume ]; then echo '{approved}'; else echo '{issued}'; fi
             fs::write(&pending, serde_json::to_vec(&record)?)?;
         }
 
-        let mut terminal = Pty::start(fixture.managed_command())?;
+        let mut terminal = Pty::tui(fixture.managed_command())?;
         terminal.expect("NyxID")?;
         terminal.send(b"\r\r")?;
         terminal.expect(if case == "failed" { "Could not open the browser" } else { "Approve access" })?;
@@ -1290,9 +1447,7 @@ fn unfocused_or_cancelled_confirmation_preserves_the_pending_account() -> Result
     terminal.child.wait()?;
     assert!(pending.exists());
 
-    let mut tui = command();
-    tui.arg("tui");
-    let mut terminal = Pty::start(tui)?;
+    let mut terminal = Pty::tui(command())?;
     terminal.expect("NyxID")?;
     terminal.send(b"\r\x1b[F\r")?;
     terminal.expect("Cancel")?;
@@ -1334,7 +1489,7 @@ chmod 700 "$HOME/.local/bin/codex"
     fs::write(&global, "# original\n")?;
     let mut command = fixture.command();
     command.env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()));
-    let mut tui = Pty::start(command)?;
+    let mut tui = Pty::tui(command)?;
     tui.expect("NyxID")?;
     tui.send(b"\x1b[B\r\r")?;
     tui.expect("is ready.")?;
@@ -1394,7 +1549,7 @@ fn keyboard_checks_account_and_switches_servers_with_explicit_confirmation() -> 
     let accepted = command().args(["instance", &fixture.base, "--yes"]).output()?;
     assert!(accepted.status.success());
     let second = Fixture::start()?;
-    let mut tui = Pty::start(command())?;
+    let mut tui = Pty::tui(command())?;
     tui.expect("NyxID")?;
     tui.send(b"\r\r")?;
     tui.expect("confirmed")?;
@@ -1415,46 +1570,83 @@ fn keyboard_checks_account_and_switches_servers_with_explicit_confirmation() -> 
 }
 
 const SIGN_IN_URL: &str = "https://nyx.example/approve?user_code=UX-TEST";
+const RENEWED_URL: &str = "https://nyx.example/approve?user_code=NEW-4567";
 const SELECT_MODEL: &[&str] = &["configure", "codex", "--service", "work", "--model", "sample-a"];
 
 impl Fixture {
     fn with_login(issued_key: &str) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
         let f = Self::start()?;
-        let root = f.home.path();
+        f.mock_login(issued_key, &[])?;
+        Ok(f)
+    }
+
+    fn mock_login(&self, issued_key: &str, failures: &[(&str, i32)]) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = self.home.path();
         // Leave the profile empty until the mock CLI delivers the grant.
-        fs::create_dir_all(f.account().join(".nyxid/profiles/nyx-llm"))?;
+        fs::create_dir_all(self.account().join(".nyxid/profiles/nyx-llm"))?;
         let issued = json!({"verification_uri":"https://nyx.example/approve",
             "verification_uri_complete":SIGN_IN_URL, "request_id":"abcdef12",
             "user_code":"UX-TEST", "device_code":"private-polling-code"});
         let approved = json!({"status":"authenticated","auth":{"auth_kind":"agent_key"},"profile":"nyx-llm"});
+        let renewed = json!({"verification_uri":"https://nyx.example/approve",
+            "verification_uri_complete":RENEWED_URL, "request_id":"fedcba98", "user_code":"NEW-4567"});
+        for (index, (code, exit)) in failures.iter().enumerate() {
+            fs::write(root.join(format!("reply-{index}")), format!("{code} {exit}\n"))?;
+        }
         fs::write(root.join("nyxid"), format!(r#"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$PATH/events"
 if [ "$2" = resume ]; then
+    n=0
+    while [ -f "$PATH/checked-$n" ]; do n=$((n + 1)); done
+    : > "$PATH/checked-$n"
+    if [ -f "$PATH/reply-$n" ]; then
+        read -r code status < "$PATH/reply-$n"
+        printf '{{"error":{{"code":"%s"}}}}\n' "$code"
+        exit "$status"
+    fi
     umask 077
     p="$HOME/.nyxid/profiles/nyx-llm"
     echo agent_key > "$p/auth_kind"
     echo '{}' > "$p/base_url"
     echo '{issued_key}' > "$p/token"
     echo '{approved}'
+elif [ -f "$PATH/issued" ]; then
+    set -C
+    : > "$PATH/renewed"
+    echo '{renewed}'
 else
     set -C
     : > "$PATH/issued"
     echo '{issued}'
 fi
-"#, f.base))?;
+"#, self.base))?;
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         fs::write(root.join(opener), "#!/bin/sh\nprintf 'open %s\\n' \"$1\" >> \"$PATH/events\"\n")?;
         fs::write(root.join("codex"), r#"#!/bin/sh
 printf 'client %s\n' "$PWD" >> "$PATH/events"
+printf '%s\n' "$@" >> "$PATH/arguments"
 printf 'client output\n'
 exit 17
 "#)?;
         for tool in ["nyxid", opener, "codex"] {
             fs::set_permissions(root.join(tool), fs::Permissions::from_mode(0o700))?;
         }
-        Ok(f)
+        Ok(())
+    }
+
+    fn check_codex(&self, id: &str, model: &str, times: usize) -> Result<()> {
+        let args = fs::read_to_string(self.home.path().join("arguments"))?;
+        for expected in [
+            format!("model=\"{model}\""),
+            format!("model_providers.nyxid.query_params._nyxid_via=\"{id}\""),
+        ] {
+            assert_eq!(args.lines().filter(|arg| *arg == expected).count(), times, "{args}");
+        }
+        let events = fs::read_to_string(self.home.path().join("events"))?;
+        assert_eq!(events.lines().filter(|s| s.starts_with("client ")).count(), times, "{events}");
+        Ok(())
     }
 
     fn managed_command(&self) -> Command {
@@ -1481,6 +1673,95 @@ exit 17
         assert!(!self.account().join("pending.json").exists());
         Ok(())
     }
+}
+
+#[test]
+fn automatic_start_retries_the_same_grant_and_launches_once_without_input() -> Result<()> {
+    let f = Fixture::start()?;
+    f.mock_login("test-token", &[("login_pending", 10), ("login_unavailable", 19), ("login_rate_limited", 14)])?;
+    let project = f.home.path().join("new project");
+    fs::create_dir(&project)?;
+    let mut cmd = f.managed_command();
+    cmd.current_dir(&project);
+    let start = Instant::now();
+    let output = Pty::start(cmd)?.finish(17, 29)?;
+    assert!(start.elapsed() >= Duration::from_secs(20));
+    assert!(output.contains(SIGN_IN_URL) && output.contains("█▀▀▀▀▀█"), "{output}");
+    assert!(!output.contains("private-polling-code") && !output.contains("test-token"));
+    let events = fs::read_to_string(f.home.path().join("events"))?;
+    let mut lines = events.lines();
+    assert!(lines.next().unwrap().starts_with("login --agent-key "), "{events}");
+    assert_eq!(lines.next().unwrap(), format!("open {SIGN_IN_URL}"));
+    for _ in 0..4 {
+        let resume = lines.next().unwrap();
+        assert!(resume.starts_with("login resume abcdef12 ") && resume.contains("--once"), "{events}");
+    }
+    assert_eq!(lines.next().unwrap(), format!("client {}", project.canonicalize()?.display()));
+    assert_eq!(lines.next(), None, "{events}");
+    assert!(!f.account().join("pending.json").exists());
+    f.check_codex("personal", "personal-model", 1)?;
+    Ok(())
+}
+
+#[test]
+fn automatic_start_replaces_an_expired_device_code_and_resumes_only_the_new_grant() -> Result<()> {
+    let f = Fixture::start()?;
+    f.mock_login("test-token", &[("login_expired", 12)])?;
+    let mut cmd = f.managed_command();
+    cmd.arg("start");
+    let mut p = Pty::start(cmd)?;
+    p.expect(SIGN_IN_URL)?;
+    p.expect("NEW-4567")?;
+    let pending = f.account().join("pending.json");
+    let record: Value = serde_json::from_slice(&fs::read(&pending)?)?;
+    assert_eq!(record["request_id"], "fedcba98");
+    assert_eq!(record["url"], RENEWED_URL);
+    assert_eq!(record["code"], "NEW-4567");
+    p.finish(17, 9)?;
+    assert!(!pending.exists());
+    let events = fs::read_to_string(f.home.path().join("events"))?;
+    let mut lines = events.lines();
+    for (url, id) in [(SIGN_IN_URL, "abcdef12"), (RENEWED_URL, "fedcba98")] {
+        assert!(lines.next().unwrap().starts_with("login --agent-key "), "{events}");
+        assert_eq!(lines.next().unwrap(), format!("open {url}"));
+        let resume = lines.next().unwrap();
+        assert!(resume.starts_with(&format!("login resume {id} ")) && resume.contains("--once"), "{events}");
+    }
+    assert!(lines.next().unwrap().starts_with("client "));
+    assert_eq!(lines.next(), None);
+    f.check_codex("personal", "personal-model", 1)?;
+    Ok(())
+}
+
+#[test]
+fn automatic_start_stops_after_denial_or_escape() -> Result<()> {
+    for denied in [false, true] {
+        let f = Fixture::start()?;
+        f.mock_login("test-token", &[("login_denied", 11)])?;
+        let mut p = Pty::start(f.managed_command())?;
+        p.expect(SIGN_IN_URL)?;
+        let pending = f.account().join("pending.json");
+        let initial = fs::read(&pending)?;
+        if denied {
+            let output = p.finish(1, 10)?;
+            assert!(output.contains("denied"), "{output}");
+            assert!(!pending.exists());
+        } else {
+            p.send(b"\x1b")?;
+            p.finish(0, 2)?;
+            assert_eq!(fs::read(&pending)?, initial);
+        }
+        let events = fs::read_to_string(f.home.path().join("events"))?;
+        let mut lines = events.lines();
+        assert!(lines.next().unwrap().starts_with("login --agent-key "), "{events}");
+        assert_eq!(lines.next().unwrap(), format!("open {SIGN_IN_URL}"));
+        if denied {
+            assert!(lines.next().unwrap().starts_with("login resume abcdef12 "), "{events}");
+        }
+        assert_eq!(lines.next(), None, "{events}");
+        assert!(f.requests.lock().unwrap().is_empty());
+    }
+    Ok(())
 }
 
 fn check_cli_prompt(stdout: &str, stderr: &str) {
@@ -1618,7 +1899,7 @@ fn keyboard_recovers_the_original_action_from_the_sign_in_page() -> Result<()> {
             let account = f.signed_in_account()?;
             fs::write(account.join(".nyxid/profiles/nyx-llm/token"), "revoked-fixture-key")?;
         }
-        let mut tui = Pty::start(f.managed_command())?;
+        let mut tui = Pty::tui(f.managed_command())?;
         tui.expect("NyxID")?;
         if action == "verify" {
             tui.send(b"\r\r")?;
@@ -1648,7 +1929,7 @@ fn cancelling_automatic_sign_in_leaves_the_same_request_for_next_launch() -> Res
     let f = Fixture::with_login("test-token")?;
     f.call(SELECT_MODEL)?;
     let launch = || -> Result<Pty> {
-        let mut tui = Pty::start(f.managed_command())?;
+        let mut tui = Pty::tui(f.managed_command())?;
         tui.expect("NyxID")?;
         tui.send(b"\x1b[B\r\r")?;
         tui.expect(SIGN_IN_URL)?;
@@ -1679,7 +1960,7 @@ fn keyboard_keeps_retryable_sign_in_and_leaves_a_finished_request() -> Result<()
         "request_id": "abcd", "url": url, "code": "NX-1234"
     }))?;
     fs::write(&pending, &record)?;
-    let mut tui = Pty::start(fixture.managed_command())?;
+    let mut tui = Pty::tui(fixture.managed_command())?;
     tui.expect("NyxID")?;
     tui.send(b"\r\r")?;
     tui.expect("Approve access")?;
