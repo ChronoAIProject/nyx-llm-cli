@@ -43,7 +43,12 @@ for first in "$candidate" "$previous"; do
     cp "$trial/original" "$account/.codex/config.toml"
     run "$entry" profile backup codex personal
     latest=$candidate
-    if [ "$first" = "$previous" ]; then run "$entry" update; fi
+    if [ "$first" = "$previous" ]; then
+        case "$candidate" in
+            *-rc.*) run sh "$FIXTURES/$candidate/install.sh" ;;
+            *) run "$entry" update ;;
+        esac
+    fi
     test "$(run "$entry" --version)" = "nyx-llm ${candidate#v}"
     run "$entry" status | grep -F "$trial/bin/codex"
     run "$entry" profile import codex work "$EXPECTED_PROFILE"
@@ -53,5 +58,14 @@ for first in "$candidate" "$previous"; do
     cmp "$EXPECTED_PROFILE" "$account/.codex/config.toml"
     run "$entry" profile restore codex personal --yes
     cmp "$trial/original" "$account/.codex/config.toml"
+    case "$candidate" in
+        *-rc.*)
+            latest=$previous
+            printf '1\n' > "$account/.local/share/nyx-llm-cli/native/last-check"
+            test "$(run "$entry" --version)" = "nyx-llm ${candidate#v}"
+            run "$entry" update
+            test "$(run "$entry" --version)" = "nyx-llm ${previous#v}"
+            ;;
+    esac
 done
 printf '%s passed packaged fresh install and upgrade from %s on %s\n' "$candidate" "$previous" "$(uname -m)"

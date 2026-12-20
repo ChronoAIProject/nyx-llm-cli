@@ -3,6 +3,8 @@
 set -eu
 
 releases=https://github.com/ChronoAIProject/nyx-llm-cli/releases
+# The release job pins this only in the installer shipped with a preview.
+preview=
 root=${HOME:?}/.local/share/nyx-llm-cli/native
 entry=$HOME/.local/bin/nyx-llm
 launcher=$root/launcher
@@ -80,9 +82,13 @@ update() {
     asset=$(asset_name)
     begin_write "$1"
     date +%s > "$root/last-check"
-    latest=$(fetch --max-time 8 -I -o /dev/null -w '%{url_effective}' "$releases/latest")
-    tag=${latest#"$releases/tag/"}
-    [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Could not identify the latest stable release"
+    if [ -n "$preview" ] && [ "$1" = install ]; then
+        tag=$preview
+    else
+        latest=$(fetch --max-time 8 -I -o /dev/null -w '%{url_effective}' "$releases/latest")
+        tag=${latest#"$releases/tag/"}
+        [ "$latest" = "$releases/tag/$tag" ] && printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Could not identify the latest stable release"
+    fi
     expected_version="nyx-llm ${tag#v}"
     stage=$root/download
     mkdir -p "$stage"
@@ -126,6 +132,7 @@ update() {
 }
 
 update_due() {
+    [ -z "$preview" ] || return 1
     [ "${NYX_LLM_NO_UPDATE:-0}" != 1 ] || return 1
     previous=0
     if [ -r "$root/last-check" ]; then read -r previous < "$root/last-check" || previous=0; fi
