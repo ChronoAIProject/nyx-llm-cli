@@ -1466,12 +1466,9 @@ fn unfocused_or_cancelled_confirmation_preserves_the_pending_account() -> Result
     Ok(())
 }
 
-#[test]
-fn keyboard_installs_updates_and_runs_the_client_with_a_model_or_a_saved_profile() -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let fixture = Fixture::start()?;
-    let root = fixture.home.path();
-    let mock_bin = root.join("mock-download");
+fn mock_codex_installer(fixture: &Fixture) -> Result<Command> {
+    use std::os::unix::fs::PermissionsExt;
+    let mock_bin = fixture.home.path().join("mock-download");
     fs::create_dir(&mock_bin)?;
     // The native installer consumes an HTTPS download. Supply a local shell installer instead.
     fs::write(mock_bin.join("curl"), r#"#!/bin/sh
@@ -1484,11 +1481,63 @@ printf '%s\n' '#!/bin/sh' 'echo vendor-started "$@"' > "$HOME/.local/bin/codex"
 chmod 700 "$HOME/.local/bin/codex"
 "#)?;
     fs::set_permissions(mock_bin.join("curl"), fs::Permissions::from_mode(0o755))?;
+    let mut command = fixture.command();
+    command.env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()));
+    Ok(command)
+}
+
+#[test]
+fn automatic_start_installs_codex_when_no_client_is_available() -> Result<()> {
+    let f = Fixture::start()?;
+    let mut cmd = mock_codex_installer(&f)?;
+    cmd.current_dir(f.home.path());
+    let output = Pty::start(cmd)?.finish(0, 10)?;
+    assert_eq!(output.matches("vendor-started").count(), 1, "{output}");
+    assert!(output.contains("model=\"personal-model\""), "{output}");
+    assert!(f.home.path().join(".local/bin/codex").is_file());
+    Ok(())
+}
+
+#[test]
+fn automatic_start_prefers_compatible_installed_clients_then_reuses_the_saved_choice() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut keys = Fixture::default_keys();
+    keys[0]["inference"]["wire_protocol"] = json!("anthropic_messages");
+    let f = Fixture::with_keys(keys.clone())?;
+    let root = f.home.path();
+    let claude = root.join("claude");
+    fs::write(&claude, "#!/bin/sh\nprintf 'claude %s\\n' \"$ANTHROPIC_MODEL\"\nexit 23\n")?;
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    let launch = |base: &str, exit| -> Result<String> {
+        let mut cmd = f.command();
+        cmd.env("NYXID_BASE_URL", base).env("PATH", root).current_dir(root);
+        Pty::start(cmd)?.finish(exit, 10)
+    };
+    // Both protocols work. Only Claude is installed.
+    assert!(launch(&f.base, 23)?.contains("claude sample-a"));
+    f.mock_login("test-token", &[])?;
+    // Adding Codex must not displace the saved Claude model on this deployment.
+    assert!(launch(&f.base, 23)?.contains("claude sample-a"));
+    assert_eq!(f.call(&["history", "claude", "--json"])?.trim(), "[]");
+    let responses = Fixture::start()?;
+    launch(&responses.base, 17)?;
+    f.check_codex("personal", "personal-model", 1)?;
+    // With both clients installed, an unusable Codex connection leaves Claude.
+    keys[1]["credential_missing"] = json!(true);
+    let messages = Fixture::with_keys(keys)?;
+    assert!(launch(&messages.base, 23)?.contains("claude sample-a"));
+    Ok(())
+}
+
+#[test]
+fn keyboard_installs_updates_and_runs_the_client_with_a_model_or_a_saved_profile() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::start()?;
+    let root = fixture.home.path();
+    let command = mock_codex_installer(&fixture)?;
     let global = root.join(".codex/config.toml");
     fs::create_dir(global.parent().unwrap())?;
     fs::write(&global, "# original\n")?;
-    let mut command = fixture.command();
-    command.env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()));
     let mut tui = Pty::tui(command)?;
     tui.expect("NyxID")?;
     tui.send(b"\x1b[B\r\r")?;
