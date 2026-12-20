@@ -82,6 +82,11 @@ pub fn run(
     let mut selected = revision.selection;
     selected.endpoint = validate_endpoint(&nyx.base, &selected.endpoint)?;
     let token = nyx.token()?;
+    // A saved key can have been revoked since model selection. Check before
+    // cloning or starting a process, neither of which can be retried safely.
+    if !crate::nyx::using_env_token() {
+        nyx.check_sign_in()?;
+    }
     let home = store.dir(tool).join("runtime-home");
     let mut cmd = isolated(&binary, &home)?;
     if let Some(project) = project {

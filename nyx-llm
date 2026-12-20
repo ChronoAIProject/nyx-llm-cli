@@ -17,9 +17,7 @@ fi
 image=$(docker build --target runtime --quiet "$project")
 terminal=
 if [ -t 0 ] && [ -t 1 ]; then terminal=-t; fi
-# Only an interactive TUI needs to hand a browser request to the desktop.
-# A CLI invocation retains its original terminal and exit status.
-if [ -z "$terminal" ] || { [ "$#" -gt 0 ] && [ "$1" != tui ] && [ "$1" != start ]; }; then
+if [ -z "$terminal" ]; then
     exec docker run --rm -i $terminal --init --cap-drop ALL --security-opt no-new-privileges \
         --mount type=volume,src=nyx-llm-home,dst=/home/tester \
         --mount type=volume,src=nyx-llm-work,dst=/workspace \
@@ -30,31 +28,54 @@ container=$(docker run -d --rm --init --cap-drop ALL --security-opt no-new-privi
     --mount type=volume,src=nyx-llm-home,dst=/home/tester \
     --mount type=volume,src=nyx-llm-work,dst=/workspace \
     --env NYXID_BASE_URL --env NYXID_TOKEN --entrypoint sleep "$image" infinity)
-trap 'docker rm -f "$container" >/dev/null 2>&1 || :' EXIT
+cleanup() {
+    docker rm -f "$container" >/dev/null 2>&1 || :
+    if [ -n "${bridge:-}" ]; then wait "$bridge" || :; fi
+}
+trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Keep the original process and its pending operation alive during approval.
+# Only the URL and opener status cross the two container-local pipes.
 browser_dir=$(docker exec "$container" mktemp -d /tmp/nyx-browser.XXXXXXXX)
-result=
-while :; do
-    status=0
-    docker exec -it --env "NYX_LLM_BROWSER_DIR=$browser_dir" \
-        --env "NYX_LLM_BROWSER_RESULT=$result" "$container" nyx-llm "$@" || status=$?
-    [ "$status" -eq 79 ] || exit "$status"
-    url=$(docker exec "$container" cat "$browser_dir/url") || exit 1
-    result=failed
+docker exec -i "$container" sh -ec '
+    cd "$1"
+    mkfifo url result
+    cat > xdg-open
+    chmod 700 xdg-open
+' sh "$browser_dir" <<'OPENER'
+#!/bin/sh
+cd "${0%/*}" || exit 1
+exec timeout 10 sh -ec '
+    printf "%s\n" "$1" > url
+    read -r status < result
+    test "$status" = opened
+' sh "$1"
+OPENER
+
+open_link() {
+    url=$1
     case "$url" in
-        *[[:space:][:cntrl:]]*) continue ;;
+        *[[:space:][:cntrl:]]*) return 1 ;;
         https://*|http://localhost:*|http://127.0.0.1:*|http://\[::1\]:*) ;;
-        *) continue ;;
+        *) return 1 ;;
     esac
     case "$(uname -s)" in
         Darwin) opener=open ;;
         Linux) if command -v wslview >/dev/null 2>&1; then opener=wslview; else opener=xdg-open; fi ;;
-        *) continue ;;
+        *) return 1 ;;
     esac
-    if (unset NYXID_TOKEN; "$opener" "$url") </dev/null >/dev/null 2>&1; then
-        result=opened
-    fi
-done
+    (unset NYXID_TOKEN; "$opener" "$url") </dev/null >/dev/null 2>&1
+}
+serve_browser() {
+    while url=$(docker exec "$container" cat "$browser_dir/url" 2>/dev/null); do
+        result=failed
+        if open_link "$url"; then result=opened; fi
+        docker exec "$container" timeout 10 sh -c 'echo "$1" > "$2/result"' sh "$result" "$browser_dir" || break
+    done
+}
+serve_browser &
+bridge=$!
+docker exec -it --env "NYX_LLM_BROWSER_DIR=$browser_dir" "$container" nyx-llm "$@"

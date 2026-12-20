@@ -189,6 +189,37 @@ fn confirm(yes: bool, question: &str) -> Result<bool> {
     Ok(accepted)
 }
 
+fn with_sign_in<T>(nyx: &Nyx, operation: impl Fn() -> Result<T>) -> Result<T> {
+    match operation() {
+        Err(error) if nyx::needs_sign_in(&error) => {
+            if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+                return Err(error.context("NyxID login required. Run `nyx-llm login` in a terminal"));
+            }
+            let challenge = nyx.login()?;
+            eprintln!("Sign-in URL: {}\nDevice code: {}", challenge.url, challenge.code);
+            if let Some(manual) = &challenge.manual_url {
+                eprintln!("Manual sign-in: {manual}");
+            }
+            let _ = ui::open_browser(&challenge.url);
+            nyx.resume(Some(&challenge.request_id))?;
+            operation()
+        }
+        outcome => outcome,
+    }
+}
+
+fn launch_client(
+    store: &Store,
+    tool: Tool,
+    arguments: &[String],
+    project: Option<&project::Project>,
+) -> Result<i32> {
+    let nyx = Nyx::new(store)?;
+    let current = nyx.settings(tool)?.current;
+    let snapshot = current.as_ref().map(|r| r.snapshot_id.as_str());
+    with_sign_in(&nyx, || launch::run(store, tool, arguments, snapshot, project))
+}
+
 fn profile(store: &Store, command: Profile, yes: bool) -> Result<i32> {
     match command {
         Profile::Backup { tool, name } => {
@@ -377,17 +408,20 @@ fn execute(app: App) -> Result<i32> {
                 "Sign-in URL: {}\nDevice code: {}",
                 challenge.url, challenge.code
             );
-            if let Some(manual) = challenge.manual_url {
+            if let Some(manual) = &challenge.manual_url {
                 println!("If the link fails, enter the code at {manual}");
             }
             io::stdout().flush()?;
             if !no_wait {
-                nyx.resume()?;
+                if io::stdin().is_terminal() && io::stdout().is_terminal() {
+                    let _ = ui::open_browser(&challenge.url);
+                }
+                nyx.resume(Some(&challenge.request_id))?;
                 println!("Signed in")
             }
         }
         Action::Resume => {
-            Nyx::new(&store)?.resume()?;
+            Nyx::new(&store)?.resume(None)?;
             println!("Signed in")
         }
         Action::Logout { confirmed } => {
@@ -400,10 +434,12 @@ fn execute(app: App) -> Result<i32> {
             println!("{}", Nyx::new(&store)?.logout()?);
         }
         Action::Connect { tool, upstream } => {
-            println!("{}", Nyx::new(&store)?.connect(tool, upstream)?)
+            let nyx = Nyx::new(&store)?;
+            println!("{}", with_sign_in(&nyx, || nyx.connect(tool, upstream))?)
         }
         Action::Services { tool, all } => {
-            let services = Nyx::new(&store)?.services(tool, all)?;
+            let nyx = Nyx::new(&store)?;
+            let services = with_sign_in(&nyx, || nyx.services(tool, all))?;
             let client = tool.name();
             if services.is_empty() {
                 if all {
@@ -426,8 +462,11 @@ fn execute(app: App) -> Result<i32> {
         }
         Action::Models { tool, service } => {
             let n = Nyx::new(&store)?;
-            let mut s = n.service(tool, &service)?;
-            let models = n.models(&mut s)?;
+            let (s, models) = with_sign_in(&n, || {
+                let mut s = n.service(tool, &service)?;
+                let models = n.models(&mut s)?;
+                Ok((s, models))
+            })?;
             if s.id == nyx::PLATFORM_ID {
                 eprintln!("{}", s.name);
                 if models.is_empty() {
@@ -451,8 +490,11 @@ fn execute(app: App) -> Result<i32> {
             model,
         } => {
             let n = Nyx::new(&store)?;
-            let s = n.service(tool, &service)?;
-            let selection = n.selection(&s, &model)?;
+            let (s, selection) = with_sign_in(&n, || {
+                let s = n.service(tool, &service)?;
+                let selection = n.selection(&s, &model)?;
+                Ok((s, selection))
+            })?;
             if n
                 .settings(tool)?
                 .current
@@ -505,10 +547,10 @@ fn execute(app: App) -> Result<i32> {
             store.restore(tool, &nyx.base, &snapshot)?;
             println!("Configuration restored")
         }
-        Action::Run { tool, arguments } => return launch::run(&store, tool, &arguments, None, None),
+        Action::Run { tool, arguments } => return launch_client(&store, tool, &arguments, None),
         Action::Open { tool, directory, repository, arguments } => {
             let project = project::Project { directory, repository };
-            return launch::run(&store, tool, &arguments, None, Some(&project));
+            return launch_client(&store, tool, &arguments, Some(&project));
         }
     }
     Ok(0)

@@ -46,9 +46,9 @@ enum Action {
     OtherConnections(Tool),
     Providers(Tool),
     Connect(Tool, Upstream),
-    OpenForm(Tool, String),
-    OpenAuthorization(Tool, String, String),
-    Qr(String, Option<String>),
+    OpenForm(String),
+    OpenAuthorization(String, String),
+    Qr(String, Option<Rc<nyx::Challenge>>),
     Models(Tool, Rc<Service>),
     Manual(Tool, Rc<Service>),
     Select(Tool, Rc<Service>, String),
@@ -99,8 +99,10 @@ struct Page {
     selected: usize,
     input: Option<(Field, String)>,
     filter: Option<String>,
-    qr: Option<String>,
+    qr: Option<QrView>,
     sign_in: Option<nyx::Challenge>,
+    // Keep the interrupted action only while its own sign-in page is open.
+    after_login: Option<(String, Action)>,
 }
 
 fn visible(text: impl AsRef<str>) -> String {
@@ -138,6 +140,7 @@ impl Page {
             filter: None,
             qr: None,
             sign_in: None,
+            after_login: None,
         }
     }
     fn item(&mut self, title: impl Into<String>, help: impl Into<String>, action: Action) {
@@ -160,15 +163,18 @@ impl Page {
                 .build(),
         )
     }
-    fn qr(address: &str, device_code: Option<&str>) -> Result<Self> {
-        let mut intro = format!("URL: {}", visible(address));
-        if let Some(code) = device_code {
-            intro.push_str(&format!("\nDevice code: {}", visible(code)));
-        }
-        let mut page = Self::new("Scan QR code", intro);
-        page.qr = Some(Self::qr_image(address)?);
+    fn qr(address: &str, challenge: Option<&nyx::Challenge>) -> Result<Self> {
+        let mut page = Self::new("Scan QR code", "");
+        page.qr = Some(QrView::new(address, challenge)?);
         page.item("Back", "Return to the authorization options.", Action::Back);
         Ok(page)
+    }
+    fn capture_sign_in_mouse(&self, area: Rect) -> bool {
+        // Leave native selection to the terminal on the full URL page.
+        self.sign_in.is_some()
+            && area.width >= 20
+            && area.height >= 6
+            && self.qr.as_ref().is_some_and(|view| view.url_slice(area).is_none())
     }
     fn can_filter(&self) -> bool {
         self.items.first().is_some_and(Item::filterable)
@@ -203,6 +209,13 @@ impl Page {
                 return None;
             }
             return Some(Action::Back);
+        }
+        if let Some(qr) = &mut self.qr {
+            if key.code == KeyCode::Char('u') {
+                qr.url_page = qr.url_page.wrapping_add(1);
+                return None;
+            }
+            qr.url_page = 0;
         }
         if let Some(challenge) = &self.sign_in {
             return match key.code {
@@ -275,13 +288,13 @@ impl Page {
 }
 
 fn open_link(challenge: &nyx::Challenge, url: &str) -> Action {
-    Action::OpenAuthorization(Tool::Nyxid, url.into(), challenge.request_id.clone())
+    Action::OpenAuthorization(url.into(), challenge.request_id.clone())
 }
 
 fn sign_in_page(mut challenge: nyx::Challenge) -> Result<Page> {
     challenge.url = nyx::browser_url(&challenge.url)?.into();
     let mut page = Page::new("Sign in to NyxID", "");
-    page.qr = Page::qr_image(&challenge.url).ok();
+    page.qr = Some(QrView::new(&challenge.url, Some(&challenge))?);
     page.sign_in = Some(challenge);
     Ok(page)
 }
@@ -403,7 +416,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
     }
     if tool == Tool::Nyxid {
         let local_session = nyx.has_local_session();
-        let from_env = std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty());
+        let from_env = nyx::using_env_token();
         if nyx.pending_challenge()?.is_some() {
             page.item(
                 "Continue sign-in",
@@ -482,7 +495,7 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
                 "Open your existing sign-in request.",
                 Action::Login(tool),
             );
-        } else if nyx.token().is_err() {
+        } else if nyx.token().is_err_and(|e| nyx::needs_sign_in(&e)) {
             page.item(
                 "Sign in",
                 "Open NyxID in your browser.",
@@ -513,30 +526,6 @@ fn tool_page(store: &Store, tool: Tool) -> Result<Page> {
 
 fn services_page(store: &Store, tool: Tool, all: bool) -> Result<Page> {
     let nyx = Nyx::new(store)?;
-    if let Err(error) = nyx.token() {
-        let intro = if nyx.has_local_session()
-            || std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty())
-        {
-            format!(
-                "Could not use this account: {}.",
-                visible(error.to_string())
-            )
-        } else {
-            "Sign in to see the connections available to your account.".into()
-        };
-        let mut page = Page::new("Sign in to NyxID", intro);
-        let label = if nyx.pending_challenge()?.is_some() {
-            "Continue sign-in"
-        } else {
-            "Sign in"
-        };
-        page.item(
-            label,
-            "Open NyxID in your browser to connect a provider.",
-            Action::Login(tool),
-        );
-        return Ok(page);
-    }
     let services = nyx.services(tool, all)?;
     let intro = match (all, services.is_empty()) {
         (false, true) => "No recommended connections. Try other connections or add a provider.",
@@ -589,7 +578,7 @@ fn models_page(store: &Store, tool: Tool, mut service: Rc<Service>) -> Result<Pa
                 visible(&service.id)
             ),
         ),
-        Err(error) if platform || error.is::<nyx::SignInRejected>() => return Err(error),
+        Err(error) if platform || nyx::needs_sign_in(&error) => return Err(error),
         Err(error) => (
             Vec::new(),
             format!(
@@ -799,7 +788,6 @@ struct App {
     pages: Vec<Page>,
     feedback: String,
     failed: bool,
-    open_on_host: bool,
 }
 
 impl App {
@@ -812,7 +800,6 @@ impl App {
             pages: vec![root],
             feedback: String::new(),
             failed: false,
-            open_on_host: false,
         }
     }
     fn current(&self) -> &Page {
@@ -867,75 +854,102 @@ fn wrapped_height(text: &str, width: u16) -> u16 {
         .min(u16::MAX as usize) as u16
 }
 
-fn qr_size(image: &str) -> (u16, u16) {
-    (
-        image.lines().next().map_or(0, |line| line.chars().count()) as u16,
-        image.lines().count() as u16,
-    )
+struct QrView {
+    url: String,
+    code: Option<String>,
+    needs_code: bool,
+    image: Option<String>,
+    manual: Option<(String, String)>,
+    url_page: usize,
 }
 
-fn draw_qr(frame: &mut Frame, image: &str, area: Rect) {
-    // Dense1x2 adds two blank rows on each edge. Keep the entire symbol
-    // when a longer approval URL needs slightly more than 24 rows.
-    let crop = (image.lines().count() as u16).saturating_sub(area.height);
-    frame.render_widget(
-        Paragraph::new(image).scroll((crop / 2, 0)).style(
-            Style::default()
-                .fg(Color::Rgb(0, 0, 0))
-                .bg(Color::Rgb(255, 255, 255)),
-        ),
-        area,
-    );
+impl QrView {
+    fn new(address: &str, challenge: Option<&nyx::Challenge>) -> Result<Self> {
+        let url = nyx::browser_url(address)?;
+        let needs_code = challenge.is_some_and(|c| {
+            !url.query_pairs().any(|(k, v)| matches!(k.as_ref(), "user_code" | "code") && v == c.code)
+        });
+        // Both targets come from the issuer. Never shorten a signed URL or drop grant parameters.
+        let manual = challenge
+            .and_then(|c| c.manual_url.as_deref())
+            .and_then(|s| nyx::browser_url(s).ok())
+            .and_then(|s| Some((s.to_string(), Page::qr_image(s.as_str()).ok()?)));
+        Ok(Self {
+            image: Page::qr_image(url.as_str()).ok(),
+            url: url.into(),
+            code: challenge.map(|c| visible(&c.code)),
+            needs_code,
+            manual,
+            url_page: 0,
+        })
+    }
+
+    // URL serialization is ASCII. Use entire rows to keep the text selectable.
+    fn url_slice(&self, area: Rect) -> Option<(&str, bool)> {
+        let size = usize::from(area.width) * usize::from(area.height - 2);
+        let pages = self.url.len().div_ceil(size);
+        let page = self.url_page % (pages + 1);
+        let start = page.checked_sub(1)? * size;
+        Some((&self.url[start..(start + size).min(self.url.len())], page < pages))
+    }
 }
 
 struct SignInLayout<'a> {
     text: Rect,
     link: Rect,
     label: &'a str,
-    qr: Option<Rect>,
+    qr: Option<(&'a str, Rect)>,
+    manual: Option<&'a str>,
 }
 
-fn sign_in_layout<'a>(area: Rect, url: &'a str, image: Option<&str>) -> SignInLayout<'a> {
+fn sign_in_layout(area: Rect, view: &QrView) -> SignInLayout<'_> {
     let mut text = area.inner(Margin {
         horizontal: 1,
         vertical: 0,
     });
-    let mut width = text.width;
-    let qr = image.and_then(|image| {
-        let (w, h) = qr_size(image);
-        if w + 25 > text.width || h.saturating_sub(text.height) > 3 {
-            return None;
-        }
-        let h = h.min(text.height);
-        let rect = Rect::new(text.right() - w, text.bottom() - h, w, h);
-        text.width -= w + 2;
-        if rect.y < text.y + 3 || url.len() > usize::from(width) {
-            width = text.width;
-        }
-        Some(rect)
+    let full_width = text.width;
+    let fits = |image: &str| {
+        let w = image.lines().next()?.chars().count() as u16;
+        let h = image.lines().count() as u16;
+        // Dense1x2 includes a four-module quiet zone. Reserve it on every side.
+        (w + 23 <= text.width && h <= text.height)
+            .then(|| Rect::new(text.right() - w, text.bottom() - h, w, h))
+    };
+    let mut manual = None;
+    let qr = view.image.as_deref().and_then(|s| Some((s, fits(s)?))).or_else(|| {
+        let (url, image) = view.manual.as_ref()?;
+        let rect = fits(image)?;
+        manual = Some(url.as_str());
+        Some((image.as_str(), rect))
     });
-    // The URL is serialized by url::Url, so each byte occupies one cell.
-    let rows = text.height.saturating_sub(5).max(1);
-    let label = if url.len() > usize::from(width) * usize::from(rows) {
-        "Open sign-in page"
+    if let Some((_, rect)) = qr {
+        text.width -= rect.width + 2;
+    }
+    // Keep a short URL on one line above the symbol when there is room to copy it.
+    let width = if qr.is_some_and(|(_, rect)| rect.y >= text.y + 3)
+        && view.url.len() <= usize::from(full_width)
+    {
+        full_width
     } else {
-        url
+        text.width
+    };
+    let rows = text.height.saturating_sub(if qr.is_some() { 10 } else { 7 }).max(1);
+    let label = if view.url.len() > usize::from(width) * usize::from(rows) {
+        "Open full link"
+    } else {
+        &view.url
     };
     let link = Rect::new(text.x, text.y + 2, width, wrapped_height(label, width));
-    SignInLayout {
-        text,
-        link,
-        label,
-        qr,
-    }
+    SignInLayout { text, link, label, qr, manual }
 }
 
 fn click_sign_in(page: &Page, area: Rect, mouse: MouseEvent) -> Option<Action> {
     let challenge = page.sign_in.as_ref()?;
-    if mouse.kind != MouseEventKind::Down(MouseButton::Left) || area.width < 20 || area.height < 6 {
+    let view = page.qr.as_ref()?;
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left) || !page.capture_sign_in_mouse(area) {
         return None;
     }
-    let layout = sign_in_layout(area, &challenge.url, page.qr.as_deref());
+    let layout = sign_in_layout(area, view);
     let link = layout.link;
     if !link.contains((mouse.column, mouse.row).into()) {
         return None;
@@ -945,49 +959,86 @@ fn click_sign_in(page: &Page, area: Rect, mouse: MouseEvent) -> Option<Action> {
     (offset < layout.label.len()).then(|| open_link(challenge, &challenge.url))
 }
 
-fn render_sign_in(frame: &mut Frame, app: &App, challenge: &nyx::Challenge) {
+fn render_qr(frame: &mut Frame, app: &App, view: &QrView) {
     let page = app.current();
-    let image = page.qr.as_deref();
-    let SignInLayout {
-        text,
-        link,
-        label,
-        qr,
-    } = sign_in_layout(frame.area(), &challenge.url, image);
-    if let (Some(image), Some(rect)) = (image, qr) {
-        draw_qr(frame, image, rect);
-    }
+    let area = frame.area();
     let accent = Style::default().fg(ACCENT);
+    if let Some((url, more)) = view.url_slice(area) {
+        let title = view.code.as_ref().map_or_else(|| "Full URL".into(), |s| format!("Code: {s}"));
+        frame.render_widget(Paragraph::new(title).style(accent), Rect::new(0, 0, area.width, 1));
+        frame.render_widget(
+            Paragraph::new(url).wrap(Wrap { trim: false }),
+            Rect::new(0, 1, area.width, area.height - 2),
+        );
+        let hint = if more { "u  Next page" } else { "u  Back" };
+        frame.render_widget(Paragraph::new(hint).style(accent), Rect::new(0, area.bottom() - 1, area.width, 1));
+        return;
+    }
+    let SignInLayout { text, link, label, qr, manual } = sign_in_layout(area, view);
+    if let Some((image, rect)) = qr {
+        frame.render_widget(
+            Paragraph::new(image).style(
+                Style::default().fg(Color::Rgb(0, 0, 0)).bg(Color::Rgb(255, 255, 255)),
+            ),
+            rect,
+        );
+    }
     let row = |y| Rect::new(text.x, y, text.width, 1);
-    frame.render_widget(
-        Paragraph::new(page.title.as_str()).style(accent.add_modifier(Modifier::BOLD)),
-        row(text.y),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("Code: {}", visible(&challenge.code))),
-        row(text.y + 1),
-    );
-    frame.render_widget(
-        Paragraph::new(label)
-            .style(accent.add_modifier(Modifier::UNDERLINED))
-            .wrap(Wrap { trim: false }),
-        link,
-    );
+    let title = if app.failed && text.height == 6 {
+        Paragraph::new("Sign-in issue").style(Style::default().fg(Color::LightRed))
+    } else {
+        Paragraph::new(page.title.as_str()).style(accent.add_modifier(Modifier::BOLD))
+    };
+    frame.render_widget(title, row(text.y));
+    if let Some(code) = &view.code {
+        frame.render_widget(Paragraph::new(format!("Code: {code}")), row(text.y + 1));
+    }
+    let interactive = page.sign_in.is_some();
+    let style = if interactive { accent.add_modifier(Modifier::UNDERLINED) } else { accent };
+    frame.render_widget(Paragraph::new(label).style(style).wrap(Wrap { trim: false }), link);
     let mut y = link.bottom();
-    if qr.is_some() {
-        frame.render_widget(Paragraph::new("Scan QR code or click"), row(y));
+    if qr.is_some() && (manual.is_some() || view.needs_code || interactive) {
+        let hint = if manual.is_some() || view.needs_code {
+            "Scan, then enter code"
+        } else {
+            "Scan QR code or click"
+        };
+        frame.render_widget(Paragraph::new(hint), row(y));
         y += 1;
     }
-    frame.render_widget(Paragraph::new("o  Open browser"), row(y));
-    let resume = if text.width < 23 {
-        "Enter  Continue"
+    if let Some(url) = manual {
+        let lines = wrapped_height(url, text.width);
+        if y + lines + 6 <= text.bottom() {
+            frame.render_widget(
+                Paragraph::new(url).wrap(Wrap { trim: false }),
+                Rect::new(text.x, y, text.width, lines),
+            );
+            y += lines;
+        }
+    }
+    if interactive {
+        frame.render_widget(Paragraph::new("o  Open browser"), row(y));
+        let resume = if text.width < 23 { "Enter  Continue" } else { "Enter  Continue sign-in" };
+        frame.render_widget(Paragraph::new(resume).style(accent), row(y + 1));
+        y += 2;
     } else {
-        "Enter  Continue sign-in"
+        frame.render_widget(Paragraph::new("Enter / Esc back"), row(y));
+        y += 1;
+    }
+    let has_manual = page.sign_in.as_ref().is_some_and(|c| c.manual_url.is_some());
+    let url_hint = if has_manual && y + 3 >= text.bottom() {
+        "u Full URL  m Link"
+    } else {
+        "u  Full URL"
     };
-    frame.render_widget(Paragraph::new(resume).style(accent), row(y + 1));
-    y += 2;
-    if challenge.manual_url.is_some() && y + 2 < text.bottom() {
+    frame.render_widget(Paragraph::new(url_hint), row(y));
+    y += 1;
+    if has_manual && y + 2 < text.bottom() {
         frame.render_widget(Paragraph::new("m  Manual sign-in"), row(y));
+        y += 1;
+    }
+    if qr.is_none() && y + 2 < text.bottom() && view.image.is_some() {
+        frame.render_widget(Paragraph::new("Enlarge for QR"), row(y));
         y += 1;
     }
     if y + 1 < text.bottom() {
@@ -996,11 +1047,7 @@ fn render_sign_in(frame: &mut Frame, app: &App, challenge: &nyx::Challenge) {
     }
     frame.render_widget(
         Paragraph::new(app.feedback.as_str())
-            .style(Style::default().fg(if app.failed {
-                Color::LightRed
-            } else {
-                Color::Green
-            }))
+            .style(Style::default().fg(if app.failed { Color::LightRed } else { Color::Green }))
             .wrap(Wrap { trim: false }),
         Rect::new(text.x, y, text.width, text.bottom().saturating_sub(y)),
     );
@@ -1016,8 +1063,8 @@ fn render(frame: &mut Frame, app: &App) {
         return;
     }
     let page = app.current();
-    if let Some(challenge) = &page.sign_in {
-        return render_sign_in(frame, app, challenge);
+    if let Some(view) = &page.qr {
+        return render_qr(frame, app, view);
     }
     let wide = area.width >= 88 && page.input.is_none();
     let body = area.inner(Margin {
@@ -1048,24 +1095,7 @@ fn render(frame: &mut Frame, app: &App) {
         Paragraph::new(page.intro.as_str()).wrap(Wrap { trim: false }),
         intro,
     );
-    if let Some(image) = &page.qr {
-        let (width, height) = qr_size(image);
-        if width <= middle.width && height <= middle.height {
-            let qr_area = Rect::new(
-                middle.x + (middle.width - width) / 2,
-                middle.y + (middle.height - height) / 2,
-                width,
-                height,
-            );
-            draw_qr(frame, image, qr_area);
-        } else {
-            frame.render_widget(
-                Paragraph::new("Open the URL above or enlarge the window to scan the code.")
-                    .wrap(Wrap { trim: false }),
-                middle,
-            );
-        }
-    } else if let Some((_, value)) = &page.input {
+    if let Some((_, value)) = &page.input {
         let input = Paragraph::new(format!("{value}▏"))
             .wrap(Wrap { trim: false })
             .block(box_block("Input"));
@@ -1126,9 +1156,7 @@ fn render(frame: &mut Frame, app: &App) {
             .wrap(Wrap { trim: false }),
         feedback,
     );
-    let keys = if page.qr.is_some() {
-        "Enter / Esc back     q quit"
-    } else if page.input.is_some() {
+    let keys = if page.input.is_some() {
         "Enter save  Esc back  Ctrl-U clear"
     } else if page.filter.is_some() {
         "Esc clear filter  ↑↓ move  Enter select"
@@ -1209,7 +1237,8 @@ impl Screen {
         Ok(())
     }
     fn draw(&mut self, app: &App) -> Result<()> {
-        self.capture_mouse(app.current().sign_in.is_some())?;
+        let area = self.terminal.get_frame().area();
+        self.capture_mouse(app.current().capture_sign_in_mouse(area))?;
         self.terminal.draw(|frame| render(frame, app))?;
         Ok(())
     }
@@ -1243,52 +1272,22 @@ fn authorization_page(tool: Tool, challenge: nyx::Challenge) -> Page {
     page.item(
         "Open browser",
         "Reopen your current sign-in request.",
-        Action::OpenAuthorization(tool, challenge.url.clone(), challenge.request_id.clone()),
+        open_link(&challenge, &challenge.url),
     );
+    let qr = Action::Qr(challenge.url.clone(), Some(Rc::new(challenge.clone())));
     if let Some(manual) = challenge.manual_url {
         page.item(
             "Open manual sign-in page",
             format!("If the first link fails, enter the code at {}", visible(&manual)),
-            Action::OpenAuthorization(tool, manual, challenge.request_id),
+            Action::OpenAuthorization(manual, challenge.request_id),
         );
     }
     page.item(
         "Show QR code",
         "Open the sign-in page on your phone. Enter the code if prompted.",
-        Action::Qr(challenge.url, Some(challenge.code)),
+        qr,
     );
     page
-}
-
-fn handoff_to_browser(app: &mut App, tool: Tool, url: &str, request: Option<&str>) -> Result<bool> {
-    let Some(dir) = std::env::var_os("NYX_LLM_BROWSER_DIR") else {
-        return Ok(false);
-    };
-    let dir = PathBuf::from(dir);
-    nyx::browser_url(url)?;
-    std::fs::write(dir.join("tool"), tool.name())?;
-    if let Some(id) = request {
-        std::fs::write(dir.join("request"), id)?;
-    }
-    std::fs::write(dir.join("url"), url)?;
-    app.open_on_host = true;
-    Ok(true)
-}
-
-fn open_form(app: &mut App, tool: Tool, url: &str) -> Result<bool> {
-    if handoff_to_browser(app, tool, url, None)? {
-        return Ok(false);
-    }
-    form_feedback(app, open_browser(url).is_ok());
-    Ok(true)
-}
-
-fn open_authorization(app: &mut App, tool: Tool, url: &str, request_id: &str) -> Result<bool> {
-    if handoff_to_browser(app, tool, url, Some(request_id))? {
-        return Ok(false);
-    }
-    authorization_feedback(app, open_browser(url).is_ok());
-    Ok(true)
 }
 
 fn authorization_feedback(app: &mut App, opened: bool) {
@@ -1326,7 +1325,7 @@ fn form_page(tool: Tool, url: &str) -> Page {
     page.item(
         "Reopen in browser",
         "Open the same provider form again.",
-        Action::OpenForm(tool, url.into()),
+        Action::OpenForm(url.into()),
     );
     page.item(
         "Show QR code",
@@ -1347,12 +1346,12 @@ fn form_feedback(app: &mut App, opened: bool) {
     }
 }
 
-fn open_browser(address: &str) -> Result<()> {
+pub fn open_browser(address: &str) -> Result<()> {
     let url = nyx::browser_url(address)?;
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
+    let program = match std::env::var_os("NYX_LLM_BROWSER_DIR") {
+        Some(dir) => PathBuf::from(dir).join("xdg-open"),
+        None if cfg!(target_os = "macos") => PathBuf::from("open"),
+        None => PathBuf::from("xdg-open"),
     };
     let result = Command::new(program)
         .arg(url.as_str())
@@ -1482,6 +1481,28 @@ fn confirmation(store: &Store, action: &Action) -> Result<Option<Page>> {
     Ok(Some(page))
 }
 
+fn dispatch(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> Result<bool> {
+    // Only restart work that stopped at the credential boundary. In particular,
+    // never repeat installation, browser approval, or a client process.
+    let retry = match &action {
+        Action::Client(_) | Action::Configure(_) | Action::OtherConnections(_)
+        | Action::Models(..) | Action::Connect(..) | Action::Verify
+        | Action::Launch(..) | Action::OpenProject(..) => action.clone(),
+        Action::Install(tool, false) if app.starting => Action::Client(*tool),
+        _ => return apply(app, screen, store, action),
+    };
+    match apply(app, screen, store, action) {
+        Err(error) if screen.mode == TerminalMode::Fullscreen && nyx::needs_sign_in(&error) => {
+            let nyx = Nyx::new(store)?;
+            let mut page = sign_in_page(screen.handoff(|| nyx.login())?)?;
+            page.after_login = Some((nyx.base, retry));
+            app.pages.push(page);
+            Ok(true)
+        }
+        outcome => outcome,
+    }
+}
+
 fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> Result<bool> {
     app.message("", false);
     let action = match action {
@@ -1549,22 +1570,42 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                 println!("Opening NyxID sign-in…");
                 Nyx::new(store)?.login()
             })?;
+            if app.current().after_login.is_some() {
+                let mut page = sign_in_page(challenge)?;
+                page.after_login = app.current_mut().after_login.take();
+                *app.current_mut() = page;
+                return Ok(true);
+            }
             if app.starting {
                 app.pages = vec![sign_in_page(challenge)?];
                 return Ok(true);
             }
             app.pages.push(authorization_page(tool, challenge.clone()));
-            return open_authorization(app, tool, &challenge.url, &challenge.request_id);
+            authorization_feedback(app, open_browser(&challenge.url).is_ok());
         }
-        Action::OpenAuthorization(tool, url, id) => {
-            return open_authorization(app, tool, &url, &id);
+        Action::OpenAuthorization(url, id) => {
+            ensure!(
+                Nyx::new(store)?.pending_challenge()?.is_some_and(|c| {
+                    c.request_id == id && (c.url == url || c.manual_url.as_deref() == Some(&url))
+                }),
+                "This device request is no longer pending. Reopen sign-in."
+            );
+            authorization_feedback(app, open_browser(&url).is_ok());
         }
         Action::Qr(url, code) => app.pages.push(Page::qr(&url, code.as_deref())?),
         Action::Resume(tool, id) => {
             let nyx = Nyx::new(store)?;
+            if let Some((base, _)) = &app.current().after_login {
+                ensure!(base == &nyx.base, "NyxID deployment changed. Reopen the operation.");
+            }
             if let Err(error) = nyx.resume_once(&id) {
                 // A denied or expired request has no usable link. Retryable failures keep it.
                 if nyx.pending_challenge()?.is_none_or(|c| c.request_id != id) {
+                    if let Some(next) = app.current_mut().after_login.take() {
+                        *app.current_mut() = retry_sign_in();
+                        app.current_mut().after_login = Some(next);
+                        return Err(error);
+                    }
                     if app.starting {
                         app.pages = vec![retry_sign_in()];
                         return Err(error);
@@ -1580,6 +1621,11 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
                     }
                 }
                 return Err(error);
+            }
+            if let Some((base, next)) = app.current_mut().after_login.take() {
+                app.pages.pop();
+                ensure!(base == Nyx::new(store)?.base, "NyxID deployment changed. Reopen the operation.");
+                return apply(app, screen, store, next);
             }
             app.reset_tool(store, tool)?;
             if tool != Tool::Nyxid {
@@ -1619,9 +1665,9 @@ fn apply(app: &mut App, screen: &mut Screen, store: &Store, action: Action) -> R
         Action::Connect(tool, upstream) => {
             let url = Nyx::new(store)?.connect(tool, upstream)?;
             app.pages.push(form_page(tool, &url));
-            return open_form(app, tool, &url);
+            form_feedback(app, open_browser(&url).is_ok());
         }
-        Action::OpenForm(tool, url) => return open_form(app, tool, &url),
+        Action::OpenForm(url) => form_feedback(app, open_browser(&url).is_ok()),
         Action::Models(tool, service) => app.pages.push(models_page(store, tool, service)?),
         Action::Manual(tool, service) => app.pages.push(Page::form(
             "Enter model ID",
@@ -1793,54 +1839,11 @@ pub fn run(store: &Store) -> Result<i32> {
 }
 
 fn interact(store: &Store, mut app: App) -> Result<i32> {
-    if let (Some(dir), Some(result)) = (
-        std::env::var_os("NYX_LLM_BROWSER_DIR"),
-        std::env::var("NYX_LLM_BROWSER_RESULT")
-            .ok()
-            .filter(|s| !s.is_empty()),
-    ) {
-        use clap::ValueEnum;
-        let dir = std::path::PathBuf::from(dir);
-        let tool = Tool::from_str(&std::fs::read_to_string(dir.join("tool"))?, false)
-            .map_err(anyhow::Error::msg)?;
-        let url = std::fs::read_to_string(dir.join("url"))?;
-        nyx::browser_url(&url)?;
-        std::fs::remove_file(dir.join("url"))?;
-        std::fs::remove_file(dir.join("tool"))?;
-        if !app.starting || tool != Tool::Nyxid {
-            app.reset_tool(store, tool)?;
-        }
-        let request = dir.join("request");
-        if request.try_exists()? {
-            let id = std::fs::read_to_string(&request)?;
-            std::fs::remove_file(request)?;
-            let pending = Nyx::new(store)?.pending_challenge()?;
-            if let Some(challenge) = pending.filter(|c| {
-                c.request_id == id && (c.url == url || c.manual_url.as_deref() == Some(url.as_str()))
-            }) {
-                if app.starting {
-                    app.pages = vec![sign_in_page(challenge)?];
-                } else {
-                    app.pages.push(authorization_page(tool, challenge));
-                }
-                authorization_feedback(&mut app, result == "opened");
-            } else {
-                app.message(
-                    "This device request is no longer pending. Check your sign-in status.",
-                    false,
-                );
-            }
-        } else {
-            app.pages.push(form_page(tool, &url));
-            form_feedback(&mut app, result == "opened");
-        }
-    } else if app.starting {
+    if app.starting {
         let nyx = Nyx::new(store)?;
         match nyx.token() {
             Ok(_) => app.pages = vec![clients_page(store)],
-            Err(error) if std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty()) => {
-                return Err(error);
-            }
+            Err(error) if !nyx::needs_sign_in(&error) => return Err(error),
             Err(_) => match nyx.login().and_then(sign_in_page) {
                 Ok(page) => app.pages = vec![page],
                 Err(error) => app.message(visible(format!("{error:#}")), true),
@@ -1862,25 +1865,19 @@ fn interact(store: &Store, mut app: App) -> Result<i32> {
             _ => None,
         };
         if let Some(action) = action {
-            match apply(&mut app, &mut screen, store, action) {
+            match dispatch(&mut app, &mut screen, store, action) {
                 Ok(false) => break,
                 Ok(true) => {}
                 Err(error) if screen.mode != TerminalMode::Fullscreen => return Err(error),
-                Err(error) if error.is::<nyx::SignInRejected>() => {
-                    if std::env::var_os("NYXID_TOKEN").is_some_and(|v| !v.is_empty()) {
-                        app.message("NyxID rejected NYXID_TOKEN. Update the token or unset it to use browser sign-in.", true);
-                    } else {
-                        let mut page = Page::new("Sign-in expired", "NyxID rejected this saved sign-in. Sign in again to reconnect.");
-                        page.item("Sign in again", "Open NyxID in your browser.", Action::Login(Tool::Nyxid));
-                        app.pages.push(page);
-                    }
+                Err(error) if error.is::<nyx::SignInRejected>() && nyx::using_env_token() => {
+                    app.message("NyxID rejected NYXID_TOKEN. Update it or unset it to use browser sign-in.", true);
                 }
                 Err(error) => app.message(visible(format!("{error:#}")), true),
             }
         }
     }
     screen.leave()?;
-    Ok(if app.open_on_host { 79 } else { 0 })
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -1902,7 +1899,6 @@ mod tests {
             request_id: "original".into(),
         })?;
         let mut app = App::with_root(page, true);
-        assert_eq!(app.current().qr, Page::qr(url, None)?.qr);
         for (w, h, show_qr) in [(80, 24, true), (38, 10, false), (20, 6, false)] {
             let mut term = Terminal::new(TestBackend::new(w, h))?;
             term.draw(|frame| render(frame, &app))?;
@@ -1911,17 +1907,9 @@ mod tests {
             assert!(displayed.contains("NX-1234") && displayed.contains("Enter"));
             assert!(displayed.contains("Open browser") && !displayed.contains("original"));
             let area = Rect::new(0, 0, w, h);
-            let layout = sign_in_layout(area, url, app.current().qr.as_deref());
+            let layout = sign_in_layout(area, app.current().qr.as_ref().unwrap());
             assert_eq!(layout.qr.is_some(), show_qr);
-            if let Some(rect) = layout.qr {
-                for (y, line) in app.current().qr.as_ref().unwrap().lines().enumerate() {
-                    for (x, ch) in line.chars().enumerate() {
-                        let cell = &term.backend().buffer()[(rect.x + x as u16, rect.y + y as u16)];
-                        assert_eq!(cell.symbol(), ch.to_string());
-                        assert_eq!(cell.bg, Color::Rgb(255, 255, 255));
-                    }
-                }
-            }
+            assert_eq!(decoded_qr(term.backend().buffer()).as_deref(), show_qr.then_some(url.as_bytes()));
             let click = |column, row| MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column,
@@ -1934,7 +1922,7 @@ mod tests {
                 assert_eq!(term.backend().buffer()[(x, y)].symbol(), ch.to_string());
                 assert!(matches!(
                     click_sign_in(app.current(), area, click(x, y)),
-                    Some(Action::OpenAuthorization(Tool::Nyxid, link, id)) if link == url && id == "original"
+                    Some(Action::OpenAuthorization(link, id)) if link == url && id == "original"
                 ));
             }
             assert!(click_sign_in(app.current(), area, click(0, 2)).is_none());
@@ -1942,7 +1930,12 @@ mod tests {
         }
         assert!(matches!(
             app.current_mut().key(press(KeyCode::Char('o'))),
-            Some(Action::OpenAuthorization(Tool::Nyxid, link, id)) if link == url && id == "original"
+            Some(Action::OpenAuthorization(link, id)) if link == url && id == "original"
+        ));
+        assert!(matches!(
+            app.current_mut().key(press(KeyCode::Char('m'))),
+            Some(Action::OpenAuthorization(link, id))
+                if link == "https://id.example/manual" && id == "original"
         ));
         authorization_feedback(&mut app, false);
         assert!(app.failed);
@@ -1953,30 +1946,135 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn long_approval_url_loses_only_blank_rows_on_a_standard_terminal() -> Result<()> {
-        let url = "https://accounts.example.test/login/agent-key?user_code=ABCD-1234&key_source=new&key_name=nyx-llm&permissions=read%2Cwrite%2Cproxy";
-        let page = sign_in_page(nyx::Challenge {
-            url: url.into(),
-            manual_url: None,
+    // Reconstruct pixels from the final terminal cells, independently of the encoder
+    // and layout. One cell contains two square modules, one above the other.
+    fn decoded_qr(buf: &ratatui::buffer::Buffer) -> Option<Vec<u8>> {
+        let white = Color::Rgb(255, 255, 255);
+        let mut cells = buf.area.positions().filter(|&p| buf[p].bg == white);
+        let first = cells.next()?;
+        let last = cells.last().unwrap();
+        let width = usize::from(last.x - first.x + 1);
+        let height = 2 * usize::from(last.y - first.y + 1);
+        let scale = 6;
+        let mut pixels = vec![255; width * height * scale * scale];
+        for y in 0..height {
+            for x in 0..width {
+                let cell = &buf[(first.x + x as u16, first.y + (y / 2) as u16)];
+                assert_eq!(cell.bg, white);
+                let dark = match cell.symbol() {
+                    " " => false,
+                    "█" => true,
+                    "▀" => y % 2 == 0,
+                    "▄" => y % 2 == 1,
+                    other => panic!("unexpected QR glyph {other:?}"),
+                };
+                if dark {
+                    assert_eq!(cell.fg, Color::Rgb(0, 0, 0));
+                    assert!(x >= 4 && x + 4 < width && y >= 4 && y + 4 < height,
+                        "lost quiet zone at {x},{y} of {width}x{height}");
+                    for dy in 0..scale {
+                        let offset = ((y * scale + dy) * width + x) * scale;
+                        pixels[offset..offset + scale].fill(0);
+                    }
+                }
+            }
+        }
+        let mut decoder = quircs::Quirc::default();
+        let mut found = decoder.identify(width * scale, height * scale, &pixels);
+        let data = found.next().expect("no QR detected").unwrap().decode().unwrap();
+        assert!(found.next().is_none());
+        Some(data.payload)
+    }
+
+    const LONG_URL: &str = "https://accounts.example.test/login/agent-key?user_code=ABCD-1234&key_source=new&key_name=nyx-llm&permissions=read%2Cwrite%2Cproxy";
+    const MANUAL: &str = "https://accounts.example.test/login/agent-key";
+
+    fn approval() -> nyx::Challenge {
+        nyx::Challenge {
+            url: LONG_URL.into(),
+            manual_url: Some(MANUAL.into()),
             code: "ABCD-1234".into(),
-            request_id: "id".into(),
-        })?;
-        let app = App::with_root(page, true);
-        let mut term = Terminal::new(TestBackend::new(80, 24))?;
-        term.draw(|frame| render(frame, &app))?;
-        let image = app.current().qr.as_deref().unwrap();
-        assert!(image.lines().count() > 24);
-        let expected: String = image.chars().filter(|c| !c.is_whitespace()).collect();
-        let actual: String = term
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .filter(|cell| cell.bg == Color::Rgb(255, 255, 255))
-            .map(|cell| cell.symbol().trim())
-            .collect();
-        assert_eq!(actual, expected);
+            request_id: "original".into(),
+        }
+    }
+
+    #[test]
+    fn qr_decodes_issuer_links_in_both_login_views() -> Result<()> {
+        let menu = authorization_page(Tool::Nyxid, approval());
+        let Action::Qr(url, code) = &menu.items.last().unwrap().action else {
+            panic!("missing Show QR code")
+        };
+        for page in [sign_in_page(approval())?, Page::qr(url, code.as_deref())?] {
+            let app = App::with_root(page, false);
+            for (w, h, expected) in [(80, 24, MANUAL), (100, 32, LONG_URL)] {
+                let mut term = Terminal::new(TestBackend::new(w, h))?;
+                term.draw(|frame| render(frame, &app))?;
+                let buf = term.backend().buffer();
+                assert_eq!(decoded_qr(buf).as_deref(), Some(expected.as_bytes()));
+                let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+                assert!(text.contains("ABCD-1234"));
+                if expected == MANUAL {
+                    assert!(text.contains("enter code"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn qr_full_url_pages_preserve_every_byte_and_allow_mouse_selection() -> Result<()> {
+        let area = Rect::new(0, 0, 20, 6);
+        let mut term = Terminal::new(TestBackend::new(area.width, area.height))?;
+        for page in [sign_in_page(approval())?, Page::qr(LONG_URL, Some(&approval()))?] {
+            let mut app = App::with_root(page, false);
+            let interactive = app.current().sign_in.is_some();
+            for expected in LONG_URL.as_bytes().chunks(80) {
+                assert!(app.current_mut().key(press(KeyCode::Char('u'))).is_none());
+                term.draw(|frame| render(frame, &app))?;
+                assert!(!app.current().capture_sign_in_mouse(area));
+                let cells = &term.backend().buffer().content;
+                let text: String = cells[20..100].iter().map(|c| c.symbol()).collect();
+                assert_eq!(text.trim_end().as_bytes(), expected);
+            }
+            app.current_mut().key(press(KeyCode::Char('u')));
+            term.draw(|frame| render(frame, &app))?;
+            assert_eq!(app.current().capture_sign_in_mouse(area), interactive);
+            let text: String = term.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            assert!(text.contains("Full URL") && text.contains("ABCD-1234"));
+            if interactive {
+                assert!(matches!(
+                    app.current_mut().key(press(KeyCode::Enter)),
+                    Some(Action::Resume(_, id)) if id == "original"
+                ));
+            } else {
+                assert!(matches!(app.current_mut().key(press(KeyCode::Enter)), Some(Action::Back)));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn qr_without_a_short_alternative_never_rewrites_the_grant() -> Result<()> {
+        let mut request = approval();
+        request.manual_url = None;
+        let mut app = App::with_root(sign_in_page(request)?, true);
+        authorization_feedback(&mut app, false);
+        for (w, h) in [(80, 24), (80, 25)] {
+            let mut term = Terminal::new(TestBackend::new(w, h))?;
+            term.draw(|frame| render(frame, &app))?;
+            let buf = term.backend().buffer();
+            let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+            assert!(text.contains("ABCD-1234") && text.contains("Full URL"));
+            if h == 24 {
+                assert!(decoded_qr(buf).is_none() && text.contains("Enlarge for QR"));
+            } else {
+                assert_eq!(decoded_qr(buf).as_deref(), Some(LONG_URL.as_bytes()));
+            }
+            assert!(matches!(
+                app.current_mut().key(press(KeyCode::Char('o'))),
+                Some(Action::OpenAuthorization(url, id)) if url == LONG_URL && id == "original"
+            ));
+        }
         Ok(())
     }
 
@@ -2161,21 +2259,15 @@ mod tests {
     #[test]
     fn qr_encodes_the_url_alone_and_falls_back_to_text() -> Result<()> {
         let url = "https://id.example/device";
-        let page = Page::qr(url, Some("NX-1234"))?;
-        assert_eq!(page.qr, Page::qr(url, None)?.qr);
-        let image = page.qr.as_deref().unwrap();
-        assert!(image.lines().next().unwrap().chars().all(|c| c == ' '));
+        let page = Page::qr(url, None)?;
         let app = App::with_root(page, false);
         for (w, h, enough_room) in [(80, 32, true), (44, 12, false)] {
             let mut term = Terminal::new(TestBackend::new(w, h))?;
             term.draw(|frame| render(frame, &app))?;
             let cells = &term.backend().buffer().content;
-            let has_code = cells.iter().any(|cell| {
-                matches!(cell.symbol(), "▄" | "▀" | "█") && cell.bg == Color::Rgb(255, 255, 255)
-            });
-            assert_eq!(has_code, enough_room);
+            assert_eq!(decoded_qr(term.backend().buffer()).as_deref(), enough_room.then_some(url.as_bytes()));
             let contents: String = cells.iter().map(|cell| cell.symbol()).collect();
-            assert!(contents.contains(url) && contents.contains("NX-1234"));
+            assert!(contents.contains(url) && contents.contains("Esc back"));
         }
         Ok(())
     }
@@ -2192,7 +2284,7 @@ mod tests {
         authorization_feedback(&mut app, false);
         assert!(app.failed && app.feedback.contains("QR code"));
         assert!(
-            matches!(app.current_mut().key(press(KeyCode::Enter)), Some(Action::OpenAuthorization(Tool::Codex, _, id)) if id == "1234")
+            matches!(app.current_mut().key(press(KeyCode::Enter)), Some(Action::OpenAuthorization(_, id)) if id == "1234")
         );
         authorization_feedback(&mut app, true);
         assert!(!app.failed);
