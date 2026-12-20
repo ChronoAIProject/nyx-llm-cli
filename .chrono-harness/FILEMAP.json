@@ -408,7 +408,7 @@
       ]
     },
     {
-      "path": "Nyx LLM.command",
+      "path": "Dev Docker.command",
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
@@ -480,7 +480,7 @@
       ]
     },
     {
-      "path": "nyx-llm",
+      "path": "dev-docker",
       "owner": "launcher",
       "surface": "product",
       "cost": "unmeasured",
