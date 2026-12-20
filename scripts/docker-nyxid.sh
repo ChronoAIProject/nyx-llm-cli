@@ -20,6 +20,11 @@ esac
 project=nyx-local-$(openssl rand -hex 8)
 NYXID_ADMIN_SETUP_SECRET=$(openssl rand -hex 32)
 export NYXID_ADMIN_SETUP_SECRET
+NYXID_FRONTEND_PORT=${NYXID_FRONTEND_PORT:-3000}
+while curl -fsS --max-time 1 "http://127.0.0.1:$NYXID_FRONTEND_PORT/" >/dev/null 2>&1; do
+    NYXID_FRONTEND_PORT=$((NYXID_FRONTEND_PORT + 1))
+done
+export NYXID_FRONTEND_PORT
 compose() {
     docker compose --env-file /dev/null -p "$project" -f compose.nyxid.yml "$@"
 }
@@ -29,5 +34,5 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 compose build --quiet client
-compose up -d --wait --wait-timeout 150 nyxid
+compose up -d --wait --wait-timeout 150 nyxid frontend
 compose run --no-deps --rm -T client "$@" <"$input"

@@ -31,7 +31,7 @@ services:
     environment:
       ENVIRONMENT: development
       BASE_URL: http://127.0.0.1:3001
-      FRONTEND_URL: http://127.0.0.1:3000
+      FRONTEND_URL: http://127.0.0.1:${NYXID_FRONTEND_PORT:-3000}
       DATABASE_URL: mongodb://mongo:27017/nyxid?replicaSet=nyx
       NYXID_ADMIN_SETUP_SECRET: ${NYXID_ADMIN_SETUP_SECRET:?}
       EMAIL_AUTH_ENABLED: "true"
@@ -47,6 +47,18 @@ services:
       interval: 5s
       timeout: 5s
       retries: 18
+
+  frontend:
+    image: ghcr.io/chronoaiproject/nyxid/frontend:0.80.1@sha256:e0dcb51cbece5b47b486d614d2a80077bcbf15f89164c35ab73a409b0a7089fb
+    networks: [default]
+    depends_on:
+      nyxid:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://nyxid:3001
+      NYXID_PUBLIC_ORIGIN: http://127.0.0.1:${NYXID_FRONTEND_PORT:-3000}
+    ports:
+      - "127.0.0.1:${NYXID_FRONTEND_PORT:-3000}:8080"
 
   client:
     build:
