@@ -22,8 +22,8 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | scripts/docker-test.sh | 本仓离线验收入口，候选树和 Docker | 构建 offline 目标，在普通用户、禁网、只读根与临时 HOME 下执行 | 退出 0 为通过，非 0 保留原错 |
 | tests/terminal.rs | CLI / PTY 验收，临时 HOME、本地 NyxID | 读取实际产品状态，比对生产哨兵并操作 TUI | 由 offline 目标运行 |
 | scripts/docker-live-test.sh | 本仓联网验收入口，候选树和 Docker | 一次性普通用户，允许下载官方客户端并运行验收 | 退出 0 为通过，非 0 保留原错 |
-| Test Docker.command | 本地验收菜单，终端选择 | 调用 scripts/docker-nyxid.sh，取消时不启动容器 | 本机终端，成本未知 |
-| scripts/docker-nyxid.sh | 本仓本地验收入口，Docker Compose、可选 Codex TOML | 生成项目和启动凭据，调度容器，退出回收 | 成功 0，参数错误 2，失败非零，首次构建耗时未知 |
+| Test Docker.command | 本地验收菜单，终端选择与当前 Docker 端点 | 调用 scripts/docker-nyxid.sh，默认 Linux 套接字不可写时提供可选免密 Docker，取消不启动容器 | 本机终端，成本未知 |
+| scripts/docker-nyxid.sh | 本仓本地验收入口，Docker Compose、可选 Codex TOML 和显式选择的系统 Docker 免密 sudo | 生成项目和启动凭据，调度容器，退出回收 | 成功 0，参数错误 2，失败非零，首次构建耗时未知 |
 | compose.nyxid.yml | 本仓本地验收，固定 MongoDB、NyxID、Dockerfile | 为客户端提供临时副本集与本地服务，健康检查后接入 | 每次新建，耗时未知 |
 | examples/nyxid.rs | 本仓本地验收，Rust、上游 HTTP 合同及可选 TOML 标准输入 | 配置一次性身份、服务与授权，验证隔离、异常及接口时延 | Rust 边界测试和本地验收，不在 CI 读取凭据 |
 | scripts/nyxid-client.sh | 本仓本地验收，临时凭据和客户端 | 在独立目录使用 nyx-llm 发现、配置和调用模型 | 真实请求仅显式启用，计费未知 |
