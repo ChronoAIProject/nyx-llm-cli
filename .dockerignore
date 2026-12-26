@@ -15,5 +15,8 @@
 !tests/test_publish.py
 !examples/
 !examples/nyxid.rs
+!examples/nyxid/
+!examples/nyxid/goal.rs
+!tests/skill-goal.txt
 !scripts/
 !scripts/nyxid-client.sh
