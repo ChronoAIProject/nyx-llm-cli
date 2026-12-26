@@ -27,8 +27,6 @@ Rust 双入口、身份、客户端隔离及交付分别由本仓 #10–#13 跟�
 | compose.nyxid.yml | 本仓本地验收，固定 MongoDB、NyxID、Dockerfile | 为客户端提供临时副本集与本地服务，健康检查后接入 | 每次新建，耗时未知 |
 | examples/nyxid.rs | 本仓本地验收，Rust、上游 HTTP 合同及可选 TOML 标准输入 | 配置一次性身份、服务与授权，验证隔离、异常及接口时延 | Rust 边界测试和本地验收，不在 CI 读取凭据 |
 | scripts/nyxid-client.sh | 本仓本地验收，临时凭据和客户端 | 在独立目录使用 nyx-llm 发现、配置和调用模型 | 真实请求仅显式启用，计费未知 |
-| examples/nyxid/goal.rs | 本地验收，官方技能发行、Codex 标准输入输出协议和目标样本 | examples/nyxid.rs 在 --skill-goal 下调用，核实版本、会话、目标及模型回复 | provision 构建时运行 Rust 模拟测试，现场实测计费未知 |
-| tests/skill-goal.txt | 用户提供的多行中文用例 | examples/nyxid/goal.rs 编译时读取，限本地验收镜像 | 随上项验证 |
 | docs/local-nyxid.md | 本仓本地环境使用与架构说明 | 维护者按入口复现验收和回收 | 对照实际操作 |
 | tests/live.sh | 联网场景次序，空 HOME、生产哨兵 | 安装、重复安装、更新，运行身份与厂商请求验收，核对原文件 | 由 live 目标调用 |
 | tests/identity_journey.rs | 官方 NyxID 发行物、回环授权服务 | 验证拒绝、过期、原请求恢复、凭据归属与撤销 | 仅现场联网镜像调用 |

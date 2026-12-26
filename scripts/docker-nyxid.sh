@@ -8,8 +8,8 @@ if [ "${1-}" = --sudo-docker ]; then
 fi
 case "$#:${1-}" in
     0:) input=/dev/null ;;
-    1:--codex|1:--skill-goal) input=${CODEX_HOME:-"$HOME/.codex"}/config.toml ;;
-    *) echo "Usage: sh scripts/docker-nyxid.sh [--sudo-docker] [--codex|--skill-goal]" >&2; exit 2 ;;
+    1:--codex) input=${CODEX_HOME:-"$HOME/.codex"}/config.toml ;;
+    *) echo "Usage: sh scripts/docker-nyxid.sh [--sudo-docker] [--codex]" >&2; exit 2 ;;
 esac
 case "$input" in /*) ;; *) input=$PWD/$input ;; esac
 test -r "$input" || { echo 'Cannot read Codex configuration' >&2; exit 1; }

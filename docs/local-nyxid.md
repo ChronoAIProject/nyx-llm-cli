@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | Local NyxID only | 无 | 用临时账号检查本地服务 |
 | Codex reply | `--codex` | 用已有模型核对固定回复，可能计费 |
-| Codex skill goal | `--skill-goal` | 用已有模型检查 Codex 原生目标与技能，可能计费 |
+
+每次运行都在容器内的内存盘上创建随机目录，打印本轮的 HOME 和项目路径。各轮不共享登录状态或项目文件，退出时自动回收临时环境。
 
 维护者可以在一次性环境里验证客户端如何用 NyxID 授权、选模并调用 Responses。需要本地 Docker Engine、Compose v2、Buildx、OpenSSL、可用的本机 Unix socket 和联网下载权限。首次构建会从上游下载安装器和客户端。请在可信的本机和检出中运行。
 
@@ -22,26 +23,7 @@ sh scripts/docker-nyxid.sh
 sh scripts/docker-nyxid.sh --codex
 ```
 
-此模式要求模型只回复 `NYX_LOCAL_OK`。两个真实模型选项都要求当前用户在 Codex 设置里选定顶层 Responses provider、HTTPS base_url、静态 experimental_bearer_token 和可选 x-openai-actor-authorization。不要用其他账户运行脚本，否则 HOME 可能指向另一个用户。使用 profile、环境密钥或账户登录的设置不在此入口的支持范围。解析失败时不会尝试其他供应商。
-
-## 用样本验证技能目标
-
-选择第三项，批处理对应 `sh scripts/docker-nyxid.sh --skill-goal`。每次在容器内的内存盘上创建随机目录，打印这一轮的 HOME 和项目路径。不同轮次不共享技能、登录或目标。全程联网，用于读取 GitHub 公开发行、安装工具和调用模型。无需提供 GitHub 密钥或 Lean4Human 账号。
-
-```text
-tests/skill-goal.txt -> Codex thread/goal/set (paused) -> thread/goal/get
-                                                                |
-GitHub stable tag -> commit + six skill headers -> skills/list   |
-                                                      |         |
-                                                      v         v
-                                                turn/start (skill + goal)
-                                                        |
-                                              NyxID -> model -> answer
-```
-
-测试先装固定的 [2.16.5](https://github.com/the-omega-institute/lean4human-agent-skills/releases/tag/v2.16.5)，启动时和创建目标后各查一次最新的 100 条公开发行。按三段版本号选择更新的稳定版，核对标签提交与同一包的六份技能名和版本。更新失败会报告原因，保留已验证的包继续验收。初次安装失败则退出。两次版本输出分别标为 `Startup` 和 `In-session`。
-
-程序通过 `nyx-llm run codex app-server` 读取原生目标，核对线程、暂停状态和完整中文正文。暂停可避免自动续跑。程序把读回的目标和已发现的技能交给一个明确指定的回合。只读模式下要求模型解释启动规则，核对版本、四类通知、接单条件、更新失败行为和关闭更新的参数。缺少证据或答案不符时退出非零。这个样本不授权生产登录、接单或投稿。真实监听器连接、长期更新和科研成果不在这个回合的验收范围内。
+此模式要求模型只回复 `NYX_LOCAL_OK`。此选项要求当前用户在 Codex 设置里选定顶层 Responses provider、HTTPS base_url、静态 experimental_bearer_token 和可选 x-openai-actor-authorization。不要用其他账户运行脚本，否则 HOME 可能指向另一个用户。使用 profile、环境密钥或账户登录的设置不在此入口的支持范围。解析失败时不会尝试其他供应商。
 
 ## 数据流与边界
 
