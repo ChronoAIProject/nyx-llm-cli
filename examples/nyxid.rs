@@ -1,6 +1,4 @@
 //! One-shot provisioning for compose.nyxid.yml. Never print upstream bodies or TOML errors.
-#[path = "nyxid/goal.rs"]
-mod goal;
 use anyhow::{Context, Result, anyhow, ensure};
 use rand::{Rng, distributions::Alphanumeric};
 use serde_json::{Value, json};
@@ -260,11 +258,7 @@ fn measure(agent: &ureq::Agent, token: &str, id: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let mode = env::args().nth(1);
-    if mode.as_deref() == Some("run-goal") {
-        return goal::run();
-    }
-    let p = if matches!(mode.as_deref(), Some("--codex" | "--skill-goal")) {
+    let p = if env::args().nth(1).as_deref() == Some("--codex") {
         provider(&io::read_to_string(io::stdin())?)?
     } else {
         Provider {

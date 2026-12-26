@@ -139,7 +139,7 @@ nyx-llm profile restore codex personal --yes
 
 ## Docker 开发与验收
 
-打开源码根目录的 [Test Docker.command](Test%20Docker.command)，用上下键选择，回车启动，Esc 取消。每次都使用新的本地 NyxID、用户目录和项目。第一项只测本地服务。第二项验证 Codex 回复。第三项 **Codex skill goal** 用 Lean4Human Auto 样本验证多行目标和技能加载，结束后自动回收，不参与真实科研。后两项使用已有的 Codex 供应商配置，可能计费。详见[配置要求、脚本入口与验收边界](docs/local-nyxid.md)。
+打开源码根目录的 [Test Docker.command](Test%20Docker.command)，用上下键选择，回车启动，Esc 取消。每次都使用新的本地 NyxID、用户目录和项目。第一项只测本地服务。第二项使用已有的 Codex 供应商配置验证回复，可能计费。两项结束后都会自动回收临时环境。详见[配置要求、脚本入口与验收边界](docs/local-nyxid.md)。
 
 Linux 默认 Docker 套接字不可写时，可在菜单选择已有的免密 sudo 授权。此选项会以 root 运行 Docker 和 Compose，默认取消，仅用于可信检出。
 

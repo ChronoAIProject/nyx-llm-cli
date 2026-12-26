@@ -447,20 +447,6 @@
       "edges": []
     },
     {
-      "path": "examples/nyxid/goal.rs",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": []
-    },
-    {
-      "path": "tests/skill-goal.txt",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": []
-    },
-    {
       "path": "scripts/docker-nyxid.sh",
       "owner": "host",
       "surface": "product",

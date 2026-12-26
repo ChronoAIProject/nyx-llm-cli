@@ -22,7 +22,7 @@ choose() {
         printf '\n  Up / Down   Enter to select   q to quit\n'
         key=$(dd bs=1 count=1 2>/dev/null)
         case "$key" in
-            1|2|3) if [ "$key" -le "$#" ]; then choice=$key; fi ;;
+            1|2) if [ "$key" -le "$#" ]; then choice=$key; fi ;;
             q|Q) exit 0 ;;
             '') return 0 ;;
             "$(printf '\033')")
@@ -41,14 +41,13 @@ choose() {
 }
 
 printf '\n  Nyx LLM   /   Docker checks\n\n'
-printf '  Each run starts empty. Options 2 and 3 use your Codex provider\n'
-printf '  and may incur charges. No research is submitted.\n\n'
-choose '1   Local NyxID only' '2   Codex reply' '3   Codex skill goal' 'q   Cancel'
+printf '  Each run starts empty. Option 2 uses your Codex provider\n'
+printf '  and may incur charges.\n\n'
+choose '1   Local NyxID only' '2   Codex reply' 'q   Cancel'
 case "$choice" in
     1) set -- ;;
     2) set -- --codex ;;
-    3) set -- --skill-goal ;;
-    4) exit 0 ;;
+    3) exit 0 ;;
 esac
 
 # Only offer the system daemon when it is already the user's selected endpoint.
