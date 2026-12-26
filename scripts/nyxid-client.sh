@@ -1,7 +1,11 @@
 #!/bin/sh
 set -eu
 umask 077
-mkdir -p "$HOME"
+root=$(mktemp -d /workspace/run.XXXXXXXX)
+export HOME="$root/home" CODEX_HOME="$root/home/.codex"
+mkdir "$HOME" "$root/project"
+cd "$root/project"
+printf 'Fresh HOME=%s project=%s\n' "$HOME" "$PWD"
 nyx-llm login --no-wait > /tmp/sign-in
 nyx-llm login --no-wait > /tmp/continued
 cmp /tmp/sign-in /tmp/continued
@@ -20,7 +24,9 @@ nyx-llm restore codex "$(cut -f1 /tmp/history)" --yes
 nyx-llm status > /tmp/status
 grep -Fqx "  Model: $model" /tmp/status
 echo "Service discovery, model selection and history passed"
-if [ "${1-}" = --codex ]; then
+if [ "${1-}" = --skill-goal ]; then
+    provision run-goal </dev/null
+elif [ "${1-}" = --codex ]; then
     start=$(date +%s%3N)
     if ! nyx-llm run codex exec --skip-git-repo-check --ephemeral --sandbox read-only \
         --output-last-message /tmp/answer 'Do not call tools. Reply with exactly NYX_LOCAL_OK' \

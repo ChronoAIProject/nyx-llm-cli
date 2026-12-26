@@ -45,6 +45,8 @@ RUN nyx-llm install claude && nyx-llm install agy
 
 FROM build AS provision
 COPY examples/nyxid.rs examples/
+COPY examples/nyxid/goal.rs examples/nyxid/
+COPY tests/skill-goal.txt tests/
 RUN cargo test --release --locked --example nyxid && cargo build --release --locked --example nyxid
 
 FROM clients AS local

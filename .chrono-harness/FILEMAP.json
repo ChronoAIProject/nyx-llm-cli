@@ -426,6 +426,13 @@
       }
     },
     {
+      "path": "Test Docker.command",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": "compose.nyxid.yml",
       "owner": "host",
       "surface": "product",
@@ -434,6 +441,20 @@
     },
     {
       "path": "examples/nyxid.rs",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": "examples/nyxid/goal.rs",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": "tests/skill-goal.txt",
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",

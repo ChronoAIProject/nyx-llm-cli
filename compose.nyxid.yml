@@ -71,10 +71,8 @@ services:
     environment:
       NYXID_ADMIN_SETUP_SECRET: ${NYXID_ADMIN_SETUP_SECRET:?}
       NYXID_BASE_URL: http://127.0.0.1:3001
-      HOME: /tmp/home
-      CODEX_HOME: /tmp/home/.codex
     read_only: true
-    tmpfs: ["/tmp:exec,nosuid,nodev"]
+    tmpfs: ["/tmp:exec,nosuid,nodev", "/workspace:exec,nosuid,nodev,uid=10001,gid=10001,mode=0700"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 
