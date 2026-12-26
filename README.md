@@ -141,6 +141,8 @@ nyx-llm profile restore codex personal --yes
 
 打开源码根目录的 [Test Docker.command](Test%20Docker.command)，用上下键选择，回车启动，Esc 取消。每次都使用新的本地 NyxID、用户目录和项目。第一项只测本地服务。第二项验证 Codex 回复。第三项 **Codex skill goal** 用 Lean4Human Auto 样本验证多行目标和技能加载，结束后自动回收，不参与真实科研。后两项使用已有的 Codex 供应商配置，可能计费。详见[配置要求、脚本入口与验收边界](docs/local-nyxid.md)。
 
+Linux 默认 Docker 套接字不可写时，可在菜单选择已有的免密 sudo 授权。此选项会以 root 运行 Docker 和 Compose，默认取消，仅用于可信检出。
+
 需要在 Rust 容器里直接编辑或构建源码时，可在源码根目录运行以下命令。它会把本机当前目录挂载到容器的 `/work`，在这里修改文件会同步改动本机源码。
 
 ```sh

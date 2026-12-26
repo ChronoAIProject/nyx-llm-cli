@@ -10,6 +10,8 @@
 
 维护者可以在一次性环境里验证客户端如何用 NyxID 授权、选模并调用 Responses。需要本地 Docker Engine、Compose v2、Buildx、OpenSSL、可用的本机 Unix socket 和联网下载权限。首次构建会从上游下载安装器和客户端。请在可信的本机和检出中运行。
 
+在 Linux 上，如果当前 Docker 指向 `/var/run/docker.sock` 且用户没有写权限，菜单会在系统 Docker 和 sudo 可用时提供 **Use passwordless sudo for Docker**，默认取消。仅在信任当前检出时选择它。这会以 root 运行 Docker 和 Compose，配置文件仍由当前用户读取。需要主机已有的免密授权，未获授权时直接失败，不索取密码。显式指定了 Docker 主机或上下文时，菜单保留原来的连接方式。批处理仅在首个参数为 `--sudo-docker` 时使用这个系统套接字选项。
+
 ```sh
 sh scripts/docker-nyxid.sh
 ```
